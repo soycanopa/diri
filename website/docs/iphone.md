@@ -6,7 +6,7 @@
 
 The app is in public beta. Install it through [TestFlight](https://testflight.apple.com/join/82BeaW5c). It needs iOS 17 or newer and also runs on iPad.
 
-Your iPhone reaches your Mac through [Tailscale](https://tailscale.com/download), a private network between your own devices. Install it on both and sign in with the same account. Being on the same Wi-Fi is not enough without it.
+Your iPhone reaches your Mac through Diri's own private tunnel (Tailcat: userspace WireGuard with NAT traversal and relay fallback), so there is no Tailscale app or account to install. If you already use Tailscale, you can switch on **Use Tailscale instead** under **Phone access** and scan a Tailscale pairing code instead.
 
 ## Connect your Mac
 
@@ -16,7 +16,7 @@ Your iPhone reaches your Mac through [Tailscale](https://tailscale.com/download)
 If you can't scan, click **Copy link** on the Mac, get the link to your iPhone, and tap **Paste link**.
 
 > [!WARNING]
-> Treat the code like a password. Anyone who has it and is on your Tailscale network can control your sessions.
+> Treat the code like a password. Anyone who has it can connect to your Mac's sessions through the tunnel.
 
 To give each phone its own code, turn on **Pair each iPhone on its own**. Each code then works once and runs out after 10 minutes. iPhones you already use have to scan again.
 

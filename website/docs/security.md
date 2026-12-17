@@ -55,7 +55,7 @@ Extra Claude sign-ins are stored by Claude Code itself. Extra Codex sign-ins are
 
 ## iPhone
 
-[Phone access](/docs/iphone/) is off until you turn it on. Your iPhone talks to your Mac through Tailscale, which encrypts the connection. No Diri server is involved, and the Mac doesn't accept connections from outside your Tailscale network.
+[Phone access](/docs/iphone/) is off until you turn it on. Your iPhone talks to your Mac through Diri's built-in Tailcat tunnel (userspace WireGuard, direct or relayed), without a Diri account or server in between. Tailscale is available as a fallback; on either path the pairing token is required and is separate from the transport encryption.
 
 The pairing code gives full control of your sessions. If someone else may have seen it, click **Disconnect all iPhones** to get a new one. On a Tailscale network you share, turn on **Pair each iPhone on its own**. Then Diri also checks that the phone belongs to you.
 
