@@ -214,11 +214,11 @@ test_accounts_signin_text_per_shell :: proc(t: ^testing.T) {
 	ev :: proc(t: ^testing.T, got, want: string, loc := #caller_location) {testing.expect_value(t, got, want, loc)}
 	ev(t, accounts_signin_text(.Claude, dir, .Posix), `env CLAUDE_SECURESTORAGE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' CLAUDE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' claude auth login`)
 	ev(t, accounts_signin_text(.Codex, "/Users/ana/codex-1", .Posix), "env CODEX_HOME='/Users/ana/codex-1' codex login")
-	ev(t, accounts_signin_text(.Antigravity, "/Users/ana/gemini-1", .Posix), "env HOME='/Users/ana/gemini-1' agy login")
+	ev(t, accounts_signin_text(.Antigravity, "/Users/ana/gemini-1", .Posix), "env ANTIGRAVITY_APP_DATA_DIR='/Users/ana/gemini-1' AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1' agy login")
 	ev(t, accounts_signin_text(.Grok, "/Users/ana/grok-1", .Posix), "env GROK_HOME='/Users/ana/grok-1' grok login")
-	ev(t, accounts_signin_text(.Claude, dir, .PowerShell), "$was = $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; claude auth login } finally { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR = $was }")
+	ev(t, accounts_signin_text(.Claude, dir, .PowerShell), "$was = $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; $env:CLAUDE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; claude auth login } finally { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR = $was }")
 	ev(t, accounts_signin_text(.Codex, "C:/Users/O\u2019Neil/codex-1", .PowerShell), "$was = $env:CODEX_HOME; try { $env:CODEX_HOME = 'C:/Users/O\u2019\u2019Neil/codex-1'; codex login } finally { $env:CODEX_HOME = $was }")
-	ev(t, accounts_signin_text(.Antigravity, "C:/g", .PowerShell), "$was = $env:HOME, $env:USERPROFILE; try { $env:HOME = $env:USERPROFILE = 'C:/g'; agy login } finally { $env:HOME, $env:USERPROFILE = $was }")
+	ev(t, accounts_signin_text(.Antigravity, "C:/g", .PowerShell), "$was = $env:ANTIGRAVITY_APP_DATA_DIR, $env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE; try { $env:ANTIGRAVITY_APP_DATA_DIR = 'C:/g'; $env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'; agy login } finally { $env:ANTIGRAVITY_APP_DATA_DIR, $env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE = $was }")
 	ev(t, accounts_signin_text(.Grok, "C:/g", .PowerShell), "$was = $env:GROK_HOME; try { $env:GROK_HOME = 'C:/g'; grok login } finally { $env:GROK_HOME = $was }")
 }
 
@@ -231,7 +231,7 @@ test_accounts_signin_text_runs :: proc(t: ^testing.T) {
 		{.Claude, "claude auth login", "CLAUDE_SECURESTORAGE_CONFIG_DIR"},
 		{.Claude, "claude auth login", "CLAUDE_CONFIG_DIR"},
 		{.Codex, "codex login", "CODEX_HOME"},
-		{.Antigravity, "agy login", "USERPROFILE" when ODIN_OS == .Windows else "HOME"},
+		{.Antigravity, "agy login", "ANTIGRAVITY_APP_DATA_DIR"},
 		{.Grok, "grok login", "GROK_HOME"},
 	}
 	for l in logins {
@@ -316,4 +316,46 @@ test_accounts_never_rotate_to_limited :: proc(t: ^testing.T) {
 	// Gemini has no accounts to rotate.
 	_, ok = accounts_on_limit(&s, .Antigravity, "gemini-1", now + 60, now)
 	testing.expect(t, !ok)
+}
+
+// ── Tests ────────────────────────────────────────────────────────────────────
+
+@(test)
+test_accounts_oauth_antigravity_url_and_token_file :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s: Accounts_Store
+	dir := at_store(&s, "oauth")
+	defer at_free(&s, dir)
+	cfg, ok := accounts_oauth_config(.Antigravity)
+	testing.expect(t, ok)
+	testing.expect(t, strings.contains(cfg.redirect_uri, "localhost:51121/oauth-callback"))
+	url := accounts_oauth_authorize_url(cfg, "verifier-test", "state-test")
+	for need in ([?]string{"accounts.google.com/o/oauth2/v2/auth", "response_type=code", "client_id=", "redirect_uri=", "code_challenge=", "code_challenge_method=S256", "state=state-test", "access_type=offline", "prompt=consent"}) {
+		testing.expect(t, strings.contains(url, need), need)
+	}
+
+	a := accounts_new_slot(&s, .Antigravity)
+	slot := accounts_own_slot_dir(&s, a)
+	// The slot carries the token file and links conversation data to the usual app data folder.
+	testing.expect(t, os.exists(fmt.tprintf("%s/brain", slot)), "shared brain link exists")
+	tok := Accounts_OAuth_Token{access = "fake-access", refresh = "fake-refresh", token_type = "Bearer", email = "oauth@example.com", expires_in = 3600}
+	raw := accounts_oauth_gemini_token_json(tok, 1800000000)
+	testing.expect(t, strings.contains(raw, `"auth_method":"consumer"`) && strings.contains(raw, `"id_token_email":"oauth@example.com"`), raw)
+	testing.expect(t, accounts_gemini_write_slot_token(slot, transmute([]u8)raw))
+	testing.expect(t, accounts_refresh(&s))
+	a = accounts_find(&s, a.id)
+	testing.expect(t, a != nil && a.has_login && a.name == "oauth@example.com")
+	testing.expect_value(t, at_mode(fmt.tprintf("%s/antigravity-oauth-token", slot)), u32(0o600))
+
+	// Activation never writes the CLI's live token file; the argv points agy at the slot instead.
+	live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", s.home)
+	testing.expect(t, accounts_activate(&s, a))
+	testing.expect(t, !os.exists(live))
+	argv := make([dynamic]cstring, 0, 4, context.temp_allocator)
+	append(&argv, cstring("agy"), cstring("acp"), nil)
+	testing.expect_value(t, accounts_apply_argv(&s, .Antigravity, &argv), a.id)
+	testing.expect_value(t, string(argv[0]), "/usr/bin/env")
+	testing.expect_value(t, string(argv[1]), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
+	testing.expect_value(t, string(argv[2]), fmt.tprintf("ANTIGRAVITY_APP_DATA_DIR=%s", slot))
+	testing.expect(t, !os.exists(live), "CLI login stays untouched")
 }

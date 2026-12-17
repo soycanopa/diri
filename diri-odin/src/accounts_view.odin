@@ -210,6 +210,11 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	pw := max(260.0, pane_r.w - 56)
 	now := diri_now_unix()
 	accounts_page_refresh(app)
+	if len(g_accounts_view.pending_oauth_url) > 0 {
+		u := strings.clone(g_accounts_view.pending_oauth_url, context.temp_allocator)
+		replace_str(&g_accounts_view.pending_oauth_url, "")
+		diri_os_open_url(strings.clone_to_cstring(u, context.temp_allocator))
+	}
 	if len(g_accounts_view.pending_signin) > 0 do accounts_open_signin(app)
 	grok_ready := false
 	for &a in s.accounts do if a.provider == .Grok && a.has_login do grok_ready = true

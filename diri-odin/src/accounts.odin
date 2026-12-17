@@ -139,6 +139,61 @@ accounts_own_slot_dir :: proc(s: ^Accounts_Store, a: ^Account, allocator := cont
 	return fmt.aprintf("%s/logins/%s/%s", s.dir, account_provider_name(a.provider), a.id, allocator = allocator)
 }
 
+// Antigravity accounts run `agy` with ANTIGRAVITY_APP_DATA_DIR at their slot and file token
+// storage forced on, so the CLI's own login (Keychain on macOS) is never read or overwritten.
+// Non-auth data (conversations, brain, history) is linked to the usual app data folder once so
+// every account and the CLI keep sharing it. Best effort: a platform without symlinks simply
+// keeps the slot's own data folder.
+accounts_prepare_antigravity_slot :: proc(s: ^Accounts_Store, a: ^Account) {
+	if a == nil || a.provider != .Antigravity || len(a.store) > 0 do return
+	slot := accounts_own_slot_dir(s, a)
+	acc_mkdirs(slot)
+	home := accounts_home(s)
+	main := fmt.tprintf("%s/.gemini/antigravity-cli", home)
+	acc_mkdirs(main)
+	for d in ([7]string{"brain", "conversations", "annotations", "cache", "log", "mcp", "implicit"}) do acc_mkdirs(fmt.tprintf("%s/%s", main, d))
+	shared := [12]string{
+		"brain", "conversations", "annotations", "cache", "log", "mcp", "implicit",
+		"history.jsonl", "conversation_summaries.db", "jetski_state.pbtxt", "settings.json", "installation_id",
+	}
+	for name in shared {
+		dst := fmt.tprintf("%s/%s", slot, name)
+		if _, err := os.lstat(dst, context.temp_allocator); err == nil do continue
+		_ = os.symlink(fmt.tprintf("%s/%s", main, name), dst)
+	}
+}
+
+// Writes an Antigravity token into `slot_dir` (0600), creating the folder.
+accounts_gemini_write_slot_token :: proc(slot_dir: string, data: []u8) -> bool {
+	acc_mkdirs(slot_dir)
+	return acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", slot_dir), data)
+}
+
+// Writes a token into an account's own slot (0600), creating the slot folder.
+accounts_gemini_store_slot_token :: proc(s: ^Accounts_Store, a: ^Account, data: []u8) -> bool {
+	if a == nil || a.provider != .Antigravity do return false
+	dir := accounts_slot_dir(s, a)
+	ok := accounts_gemini_write_slot_token(dir, data)
+	if ok do accounts_prepare_antigravity_slot(s, a)
+	return ok
+}
+
+// New blank account in its own slot, without importing or copying any CLI login.
+accounts_new_slot :: proc(s: ^Accounts_Store, p: Account_Provider) -> ^Account {
+	n := accounts_count(s, p) + 1
+	label: string
+	#partial switch p {
+	case .Claude: label = fmt.tprintf("Claude account %d", n)
+	case .Codex:  label = fmt.tprintf("Codex account %d", n)
+	case .Antigravity: label = fmt.tprintf("Antigravity account %d", n)
+	case .Grok:   label = fmt.tprintf("Grok account %d", n)
+	}
+	a := acc_new(s, p, label)
+	acc_mkdirs(accounts_slot_dir(s, a))
+	if p == .Antigravity do accounts_prepare_antigravity_slot(s, a)
+	return a
+}
+
 @(private = "file")
 acc_mkdirs :: proc(path: string) {
 	// Every level we create is owner-only.
@@ -564,37 +619,66 @@ Signin_Shell :: enum {
 
 SIGNIN_SHELL :: Signin_Shell.PowerShell when ODIN_OS == .Windows else Signin_Shell.Posix
 
-// The line typed into the sign-in tab's shell: the agent's own login, pointed at `dir`. PowerShell has
-// no `env`, so there the variables are set around the login and put back, even after Ctrl+C.
+// The line typed into the fallback sign-in tab's shell: the agent's own login, pointed at `dir`.
+// PowerShell has no `env`, so there the variables are set around the login and put back, even
+// after Ctrl+C. Antigravity also forces agy's file token storage and points it at the slot, so
+// the CLI's own Keychain login is never touched.
 accounts_signin_text :: proc(p: Account_Provider, dir: string, shell := SIGNIN_SHELL) -> string {
-	vars: [2]string
+	Signin_Var :: struct {name: string, value: string} // value "" = the slot folder
+	vars: [3]Signin_Var
+	nvars := 0
 	login: string
 	#partial switch p {
-	case .Claude: vars, login = {"CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CONFIG_DIR"}, "claude auth login"
-	case .Codex:  vars, login = {"CODEX_HOME", ""}, "codex login"
-	case .Antigravity: vars, login = {"HOME", shell == .PowerShell ? "USERPROFILE" : ""}, "agy login" // agy is a Go program: on Windows its home is USERPROFILE
-	case .Grok:   vars, login = {"GROK_HOME", ""}, "grok login"
+	case .Claude:
+		vars[0] = {"CLAUDE_SECURESTORAGE_CONFIG_DIR", ""}
+		vars[1] = {"CLAUDE_CONFIG_DIR", ""}
+		nvars, login = 2, "claude auth login"
+	case .Codex:
+		vars[0] = {"CODEX_HOME", ""}
+		nvars, login = 1, "codex login"
+	case .Antigravity:
+		vars[0] = {"ANTIGRAVITY_APP_DATA_DIR", ""}
+		vars[1] = {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"}
+		nvars, login = 2, "agy login"
+	case .Grok:
+		vars[0] = {"GROK_HOME", ""}
+		nvars, login = 1, "grok login"
 	case: return ""
 	}
+	val :: proc(v, dir: string) -> string {return len(v) > 0 ? v : dir}
 	if shell == .PowerShell {
-		q := strings.builder_make(context.temp_allocator)
-		for r in dir {
-			switch r {
-			case '\'', '\u2018', '\u2019', '\u201a', '\u201b': strings.write_rune(&q, r) // each of these ends a quoted string unless doubled
+		ps_quote :: proc(s: string) -> string {
+			q := strings.builder_make(context.temp_allocator)
+			strings.write_byte(&q, '\'')
+			for r in s {
+				switch r {
+				case '\'', '\u2018', '\u2019', '\u201a', '\u201b': strings.write_rune(&q, r) // each of these ends a quoted string unless doubled
+				}
+				strings.write_rune(&q, r)
 			}
-			strings.write_rune(&q, r)
+			strings.write_byte(&q, '\'')
+			return strings.to_string(q)
 		}
-		list := fmt.tprintf("$env:%s", vars[0])
-		set := list
-		if len(vars[1]) > 0 {
-			list = fmt.tprintf("$env:%s, $env:%s", vars[0], vars[1])
-			set = fmt.tprintf("$env:%s = $env:%s", vars[0], vars[1])
+		list := strings.builder_make(context.temp_allocator)
+		set := strings.builder_make(context.temp_allocator)
+		for i in 0 ..< nvars {
+			if i > 0 {
+				strings.write_string(&list, ", ")
+				strings.write_string(&set, "; ")
+			}
+			fmt.sbprintf(&list, "$env:%s", vars[i].name)
+			fmt.sbprintf(&set, "$env:%s = %s", vars[i].name, ps_quote(val(vars[i].value, dir)))
 		}
-		return strings.concatenate({"$was = ", list, "; try { ", set, " = '", strings.to_string(q), "'; ", login, " } finally { ", list, " = $was }"}, context.temp_allocator)
+		return strings.concatenate({"$was = ", strings.to_string(list), "; try { ", strings.to_string(set), "; ", login, " } finally { ", strings.to_string(list), " = $was }"}, context.temp_allocator)
 	}
-	q, _ := strings.replace_all(dir, "'", `'\''`, context.temp_allocator)
-	if len(vars[1]) > 0 do return fmt.tprintf("env %s='%s' %s='%s' %s", vars[0], q, vars[1], q, login)
-	return fmt.tprintf("env %s='%s' %s", vars[0], q, login)
+	qdir, _ := strings.replace_all(dir, "'", `'\''`, context.temp_allocator)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "env")
+	for i in 0 ..< nvars {
+		fmt.sbprintf(&sb, " %s='%s'", vars[i].name, val(vars[i].value, qdir))
+	}
+	fmt.sbprintf(&sb, " %s", login)
+	return strings.to_string(sb)
 }
 
 // A new account waiting for its sign-in. The first one also records the login in use now, so
@@ -638,20 +722,10 @@ accounts_add :: proc(s: ^Accounts_Store, p: Account_Provider) -> (id: string, cm
 			}
 		}
 	}
-	n := accounts_count(s, p) + 1
-	label: string
-	#partial switch p {
-	case .Claude: label = fmt.tprintf("Claude account %d", n)
-	case .Codex:  label = fmt.tprintf("Codex account %d", n)
-	case .Antigravity: label = fmt.tprintf("Antigravity account %d", n)
-	case .Grok:   label = fmt.tprintf("Grok account %d", n)
-	}
-	a := acc_new(s, p, label)
-	dir := accounts_slot_dir(s, a)
-	acc_mkdirs(dir)
+	a := accounts_new_slot(s, p)
 	_ = accounts_refresh(s)
 	_ = accounts_save(s)
-	return a.id, accounts_signin_text(p, dir), true
+	return a.id, accounts_signin_text(p, accounts_slot_dir(s, a)), true
 }
 
 acc_provider_from :: proc(s: string) -> (Account_Provider, bool) {
@@ -715,26 +789,10 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 		}
 		if !acc_write_private(live, src) do return false
 	} else if p == .Antigravity {
-		home := accounts_home(s)
-		live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
-		cur_data, have_cur := acc_read_regular(live)
-		if from := accounts_find(s, s.active[.Antigravity]); from != nil && from.id != to.id && have_cur {
-			em := accounts_gemini_email(cur_data)
-			if len(from.ident) == 0 || em == from.ident {
-				dir := accounts_own_slot_dir(s, from)
-				acc_mkdirs(dir)
-				_ = acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", dir), cur_data)
-			}
-		}
-		src, ok := accounts_gemini_slot_token(s, to)
-		if !ok do return false
-		acc_mkdirs(fmt.tprintf("%s/.gemini/antigravity-cli", home))
-		if have_cur {
-			bdir := fmt.tprintf("%s/logins/gemini", s.dir)
-			acc_mkdirs(bdir)
-			_ = acc_write_private(fmt.tprintf("%s/previous-token", bdir), cur_data)
-		}
-		if !acc_write_private(live, src) do return false
+		// Antigravity accounts keep their login in their own slot and run with that slot as
+		// agy's app data dir; switching never touches the CLI's own login.
+		if _, ok := accounts_gemini_slot_token(s, to); !ok do return false
+		accounts_prepare_antigravity_slot(s, to)
 	} else if p == .Grok {
 		home := accounts_home(s)
 		live := fmt.tprintf("%s/.grok/auth.json", home)
@@ -855,6 +913,11 @@ accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynam
 	if a.provider == .Claude && !a.builtin {
 		env := fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", accounts_slot_dir(s, a))
 		inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring(env, context.temp_allocator))
+	} else if a.provider == .Antigravity {
+		_, _ = accounts_gemini_slot_token(s, a) // promote a nested CLI slot token before launch
+		accounts_prepare_antigravity_slot(s, a)
+		slot := fmt.tprintf("ANTIGRAVITY_APP_DATA_DIR=%s", accounts_slot_dir(s, a))
+		inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", context.temp_allocator), strings.clone_to_cstring(slot, context.temp_allocator))
 	}
 	return a.id
 }
@@ -885,6 +948,7 @@ accounts_daemon_boot :: proc(d: ^Daemon) {
 	if i := strings.last_index_byte(dir, '/'); i > 0 do dir = dir[:i]
 	accounts_load(&g_accounts, dir)
 	if accounts_refresh(&g_accounts) do _ = accounts_save(&g_accounts)
+	accounts_oauth_daemon_init()
 }
 
 accounts_build_event :: proc(s: ^Accounts_Store) -> string {
@@ -936,6 +1000,30 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 	case "accounts_add":
 		p, ok := acc_provider_from(json_obj_str(obj, "agent", ""))
 		if !ok do return true
+		// Antigravity signs in with OAuth in the browser, into Diri's own account slot. Only when
+		// that can't start does it fall back to the CLI's own sign-in, also into that slot.
+		if p == .Antigravity {
+			id, url, cmd, aok := accounts_oauth_add(s, p)
+			if aok {
+				if len(url) > 0 {
+					sb := strings.builder_make(context.temp_allocator)
+					strings.write_string(&sb, "{\"ev\":\"account_oauth\",\"id\":")
+					json_write_str(&sb, id)
+					strings.write_string(&sb, ",\"url\":")
+					json_write_str(&sb, url)
+					strings.write_byte(&sb, '}')
+					daemon_send_line(client_fd, strings.to_string(sb))
+				} else if len(cmd) > 0 {
+					sb := strings.builder_make(context.temp_allocator)
+					strings.write_string(&sb, "{\"ev\":\"account_signin\",\"cmd\":")
+					json_write_str(&sb, cmd)
+					strings.write_byte(&sb, '}')
+					daemon_send_line(client_fd, strings.to_string(sb))
+				}
+			}
+			accounts_daemon_broadcast(d)
+			return true
+		}
 		if _, cmd, aok := accounts_add(s, p); aok {
 			sb := strings.builder_make(context.temp_allocator)
 			strings.write_string(&sb, "{\"ev\":\"account_signin\",\"cmd\":")
@@ -982,9 +1070,10 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 // ── App side: the daemon's catalog, as last sent ─────────────────────────────
 
 Accounts_View :: struct {
-	store:          Accounts_Store,
-	version:        u64,
-	pending_signin: string, // a sign-in command to open in a terminal tab
+	store:             Accounts_Store,
+	version:           u64,
+	pending_signin:    string, // a fallback sign-in command to open in a terminal tab
+	pending_oauth_url: string, // an OAuth page to open in the browser
 }
 
 g_accounts_view: Accounts_View
@@ -1001,6 +1090,9 @@ accounts_client_apply :: proc(obj: json.Object) -> bool {
 		}
 	case "account_signin":
 		replace_str(&g_accounts_view.pending_signin, json_obj_str(obj, "cmd", ""))
+		return true
+	case "account_oauth":
+		replace_str(&g_accounts_view.pending_oauth_url, json_obj_str(obj, "url", ""))
 		return true
 	}
 	return false

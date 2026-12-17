@@ -2,7 +2,7 @@
 
 > How agents sign in, keep several accounts, choose which providers show in the model picker, and follow usage limits and spend.
 
-Diri has no account. Each agent uses its own sign-in, and you pay its provider as you do today. If an agent already works in your terminal, it works in Diri.
+Diri has no account of its own. Each agent uses its own sign-in, and you pay its provider as you do today. If an agent already works in your terminal, it works in Diri. Accounts can also keep Diri’s own browser sign-ins, stored in Diri’s folder, without touching your CLI logins.
 
 ## Choose which providers show
 
@@ -13,7 +13,7 @@ Open **Settings › Providers** to see the agents available on this Mac, such as
 You can keep several Claude Code, Codex, Antigravity and Grok accounts, for example one for work and one of your own.
 
 1. Press <kbd>⌘</kbd><kbd>,</kbd> and open **Accounts**.
-2. Click **Add Claude Code account**, **Add Codex account**, **Add Antigravity account** or **Add Grok account**. A terminal opens with the agent’s own sign-in.
+2. Click **Add Claude Code account**, **Add Codex account**, **Add Antigravity account** or **Add Grok account**. Antigravity signs in with Google OAuth in your browser and keeps its login in Diri’s folder; your CLI’s own login stays untouched. The other agents open the agent’s own sign-in in a terminal for now.
 3. Finish signing in. The account appears in the list with its email address.
 
 The account you already had stays in the list. Other agents have one account, which you manage in the agent itself.

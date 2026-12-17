@@ -66,21 +66,22 @@ test_gemini_accounts_lifecycle :: proc(t: ^testing.T) {
 	testing.expect(t, a1 != nil && a1.has_login)
 	testing.expect_value(t, a1.name, "one@example.com")
 
-	// Simulate `env HOME=<slot2> agy login` writing into <slot2>/.gemini/antigravity-cli/antigravity-oauth-token.
+	// Simulate the OAuth/CLI sign-in writing the new account's token into its own slot.
 	a2 := accounts_find(&s, id2)
 	testing.expect(t, a2 != nil && !a2.has_login)
 	slot2 := accounts_slot_dir(&s, a2)
-	ra_write(fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", slot2),
+	ra_write(fmt.tprintf("%s/antigravity-oauth-token", slot2),
 		`{"token":"tok-2","auth_method":"oauth","id_token_email":"two@example.com"}`)
 	testing.expect(t, accounts_refresh(&s))
 	testing.expect(t, a2.has_login)
 	testing.expect_value(t, a2.name, "two@example.com")
 
-	// Refresh live token of account 1 in place, then switch to account 2: refreshed token is saved back to slot 1.
-	ra_write(live, `{"token":"tok-1-refreshed","auth_method":"oauth","id_token_email":"one@example.com"}`)
+	// agy refreshes account 1's token in its own slot. Switching to account 2 must not touch the
+	// CLI's live token file.
+	ra_write(fmt.tprintf("%s/antigravity-oauth-token", accounts_slot_dir(&s, a1)), `{"token":"tok-1-refreshed","auth_method":"oauth","id_token_email":"one@example.com"}`)
 	testing.expect(t, accounts_activate(&s, a2))
 	testing.expect_value(t, s.active[.Antigravity], a2.id)
-	testing.expect(t, strings.contains(ra_read(live), "tok-2"))
+	testing.expect(t, strings.contains(ra_read(live), "tok-1"))
 	testing.expect(t, strings.contains(ra_read(fmt.tprintf("%s/antigravity-oauth-token", accounts_slot_dir(&s, a1))), "tok-1-refreshed"))
 
 	// Usage limit rotation works for Gemini too.
@@ -89,7 +90,7 @@ test_gemini_accounts_lifecycle :: proc(t: ^testing.T) {
 	testing.expect(t, rok)
 	testing.expect_value(t, next_name, "one@example.com")
 	testing.expect_value(t, s.active[.Antigravity], a1.id)
-	testing.expect(t, strings.contains(ra_read(live), "tok-1-refreshed"))
+	testing.expect(t, strings.contains(ra_read(live), "tok-1"))
 }
 
 @(test)

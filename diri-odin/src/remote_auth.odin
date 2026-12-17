@@ -243,14 +243,8 @@ resolve_gemini_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) ->
 		return slot, d, lok
 	}
 	if rp.valid_slot(acc.id) do slot = acc.id
-	// Prefer the live file when this account is currently active (agy refreshes tokens in place).
-	if s.active[.Antigravity] == acc.id {
-		if d, lok := read_regular_small(live); lok {
-			em := accounts_gemini_email(d)
-			if len(acc.ident) == 0 || em == acc.ident do return slot, d, true
-			mem.zero_slice(d)
-		}
-	}
+	// Each account keeps and refreshes its token in its own slot; the CLI's live file is never
+	// read for a Diri account.
 	d, sok := accounts_gemini_slot_token(s, acc)
 	return slot, d, sok
 }
