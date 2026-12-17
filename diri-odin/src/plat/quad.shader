@@ -608,7 +608,7 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return float4(color.rgb * a, a);
     }
     if (kind > 22.5 && kind < 23.5) return face_shade(local, half_size, color, uv, border, shape.z);
-    if (kind > 26.5 && kind < 27.5) { // dithered effort-fill track (model_picker.odin): uv.x fill, uv.y phase, color.r max, color.g flash, color.a alpha
+    if (kind > 26.5 && kind < 27.5) { // dithered effort-fill track (model_picker.odin): uv.x fill, uv.y phase, color.r max, color.g flash, color.a alpha; white -> electric blue with fill
         float d = box(local, half_size, shape.x);
         float aa = max(fwidth(d), 0.5);
         float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
@@ -617,10 +617,9 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float edge = -half_size.x + uv.x * half_size.x * 2.0;
         float fill_cov = uv.x >= 0.999 ? 1.0 : 1.0 - smoothstep(edge - 0.8, edge + 0.8, local.x);
         if (fill_cov <= 0.001) return none;
-        float3 blue = float3(0.16, 0.56, 1.00);
-        float3 violet = float3(0.45, 0.42, 1.00);
-        float3 purple = float3(0.79, 0.42, 1.00);
-        float3 col = t < 0.5 ? mix(blue, violet, t * 2.0) : mix(violet, purple, (t - 0.5) * 2.0);
+        float strength = pow(saturate(uv.x), 0.78);
+        float3 electric_blue = float3(0.03, 0.46, 1.00);
+        float3 col = mix(float3(1.0), electric_blue, strength);
         float2 cell = floor(screen / 2.0);
         float2 flow1 = floor((screen - float2(uv.y * 22.0, sin(uv.y * 1.6 + screen.x * 0.09) * 2.5)) / 2.0);
         float2 flow2 = floor((screen - float2(uv.y * 10.0, cos(uv.y * 1.1 + screen.x * 0.05) * 3.0)) / 2.0);
@@ -633,15 +632,15 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float p2 = step(0.88, h2) * (0.35 + 0.65 * (0.5 + 0.5 * sin(uv.y * 3.5 + h2 * 22.0)));
         float pd = step(0.86, hp) * (0.4 + 0.6 * (0.5 + 0.5 * sin(uv.y * 4.0 + hp * 18.0)));
         float pixels = max(p1, p2 * 0.85);
-        col = saturate(col + float3(0.78, 0.74, 1.00) * pixels * (0.55 + 0.45 * mx));
-        col = saturate(col - float3(0.04, 0.06, 0.12) * pd * 0.65 * (0.35 + 0.65 * (1.0 - mx)));
+        col = saturate(col + float3(0.74, 0.90, 1.00) * pixels * (0.55 + 0.45 * mx));
+        col = saturate(col - float3(0.02, 0.07, 0.16) * pd * 0.65 * (0.35 + 0.65 * (1.0 - mx)));
         float flash = saturate(color.g);
         if (flash > 0.001) {
             float dx = (t - flash) / 0.16;
             float band = exp(-dx * dx) * sin(flash * 3.14159265);
             col = mix(col, float3(1.0), band * 0.55);
         }
-        col = saturate(col * (1.0 + 0.10 * mx) + float3(0.07, 0.06, 0.10) * mx);
+        col = saturate(col * (1.0 + 0.08 * mx) + float3(0.02, 0.05, 0.10) * mx);
         float levels = 6.0;
         col = floor(col * levels + n) / levels;
         float a = cov * fill_cov * color.a;
