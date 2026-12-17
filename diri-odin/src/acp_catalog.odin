@@ -39,7 +39,7 @@ ACP_AGENTS := [?]Acp_Agent_Manifest{
 	{id = "pi", name = "Pi", bins = {"pi"}, args = {"--mode", "rpc", "--no-themes"}, install = "npm install -g @earendil-works/pi-coding-agent", logo = 2, steer = true, dirs = {".local/bin", ".npm-global/bin"}},
 	{id = "gemini-cli", name = "Gemini CLI", bins = {"gemini"}, args = {"--acp"}, install = "npm install -g @google/gemini-cli", logo = 3},
 	{id = "devin", name = "Devin", bins = {"devin"}, args = {"acp"}, install = "curl -fsSL https://cli.devin.ai/install.sh | bash", logo = -1},
-	{id = "grok-build", name = "Grok", bins = {"grok"}, args = {"--no-auto-update", "agent", "--no-leader", "stdio"}, install = "npm install -g @xai-official/grok", logo = -1, dirs = {".grok/bin"}},
+	{id = "grok-build", name = "Grok", bins = {"grok"}, args = {"--no-auto-update", "agent", "--no-leader", "stdio"}, install = "npm install -g @xai-official/grok", logo = 15, dirs = {".grok/bin"}},
 	{id = "goose", name = "Goose", bins = {"goose"}, args = {"acp"}, install = "brew install block-goose-cli", logo = -1},
 	{id = "github-copilot-cli", name = "GitHub Copilot", bins = {"copilot"}, args = {"--acp"}, install = "npm install -g @github/copilot", logo = 7},
 	{id = "claude-acp", name = "Claude Agent (ACP)", bins = {"claude-agent-acp"}, args = {}, install = "npm install -g @agentclientprotocol/claude-agent-acp", logo = 0},
