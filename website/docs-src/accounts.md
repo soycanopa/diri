@@ -10,13 +10,13 @@ Open **Settings › Providers** to see the agents available on this Mac, such as
 
 ## Add another account
 
-You can keep several Claude Code, Codex, Antigravity and Grok accounts, for example one for work and one of your own.
+You can keep several Claude Code, Codex, Antigravity, Grok, OpenCode and Muse Code accounts, for example one for work and one of your own.
 
 1. Press <kbd>⌘</kbd><kbd>,</kbd> and open **Accounts**.
-2. Click **Add Claude Code account**, **Add Codex account**, **Add Antigravity account** or **Add Grok account**. Antigravity signs in with Google OAuth in your browser and keeps its login in Diri’s folder; your CLI’s own login stays untouched. The other agents open the agent’s own sign-in in a terminal for now.
+2. Click **Add Claude Code account**, **Add Codex account**, **Add Antigravity account**, **Add Grok account**, **Add OpenCode account** or **Add Muse Code account**. Sign-in opens OAuth in your browser (a device code for Grok, OpenCode and Muse Code) and Diri keeps the login in its own account folder. Your CLI’s own login stays untouched.
 3. Finish signing in. The account appears in the list with its email address.
 
-The account you already had stays in the list. Other agents have one account, which you manage in the agent itself.
+The account you already had stays in the list. If a browser sign-in cannot start, Diri falls back to the agent’s own sign-in in a terminal, into the same account folder. Agents that are not listed here have one account, which you manage in the agent itself.
 
 ## Switch accounts
 
