@@ -35,6 +35,7 @@ Account_Provider :: enum {
 	Grok,
 	OpenCode,
 	Muse,
+	MiniMax,
 }
 
 account_provider_name :: proc(p: Account_Provider) -> string {
@@ -45,6 +46,7 @@ account_provider_name :: proc(p: Account_Provider) -> string {
 	case .Grok:   return "grok"
 	case .OpenCode: return "opencode"
 	case .Muse:   return "muse"
+	case .MiniMax: return "minimax"
 	}
 	return "claude"
 }
@@ -57,6 +59,7 @@ account_provider_from :: proc(s: string) -> (Account_Provider, bool) {
 	case "grok":   return .Grok, true
 	case "opencode": return .OpenCode, true
 	case "muse":   return .Muse, true
+	case "minimax": return .MiniMax, true
 	}
 	return .Claude, false
 }
@@ -89,6 +92,7 @@ account_provider_for_model_id :: proc(model_id: string) -> (Account_Provider, bo
 	case "acp:grok-build": return .Grok, true
 	case "acp:opencode":   return .OpenCode, true
 	case "acp:muse":       return .Muse, true
+	case "acp:minimax":    return .MiniMax, true
 	}
 	return .Claude, false
 }
@@ -272,7 +276,20 @@ accounts_prepare_slot :: proc(s: ^Accounts_Store, a: ^Account) {
 	case .Antigravity: accounts_prepare_antigravity_slot(s, a)
 	case .OpenCode: accounts_prepare_opencode_slot(s, a)
 	case .Muse: accounts_prepare_muse_slot(s, a)
+	case .MiniMax: accounts_prepare_minimax_slot(s, a)
 	}
+}
+
+// MiniMax Code: MINIMAX_DATA_DIR is the slot (its auth lives under auth/prod/en/mcode-public);
+// config, sessions and skills stay linked to the CLI's usual folder.
+accounts_prepare_minimax_slot :: proc(s: ^Accounts_Store, a: ^Account) {
+	if a == nil || a.provider != .MiniMax || len(a.store) > 0 do return
+	slot := accounts_own_slot_dir(s, a)
+	main := fmt.tprintf("%s/.minimax", accounts_home(s))
+	acc_link_shared_entries(slot, main, {"auth", "cache", "run", "v2", ".config-state.json"}, {})
+	main_v2 := fmt.tprintf("%s/v2", main)
+	slot_v2 := fmt.tprintf("%s/v2", slot)
+	acc_link_shared_entries(slot_v2, main_v2, {"sqlite", "runtime-owner-leases", "mcode", "plugin-data"}, {"sessions", "observability", "appearance-cache", "plugin-cache", "plugin-hook-cache", "migration"})
 }
 
 // New blank account in its own slot, without importing or copying any CLI login.
@@ -284,6 +301,9 @@ accounts_new_slot :: proc(s: ^Accounts_Store, p: Account_Provider) -> ^Account {
 	case .Codex:  label = fmt.tprintf("Codex account %d", n)
 	case .Antigravity: label = fmt.tprintf("Antigravity account %d", n)
 	case .Grok:   label = fmt.tprintf("Grok account %d", n)
+	case .OpenCode: label = fmt.tprintf("OpenCode account %d", n)
+	case .Muse:   label = fmt.tprintf("Muse Code account %d", n)
+	case .MiniMax: label = fmt.tprintf("MiniMax Code account %d", n)
 	}
 	a := acc_new(s, p, label)
 	acc_mkdirs(accounts_slot_dir(s, a))
@@ -475,6 +495,49 @@ accounts_muse_slot_identity :: proc(s: ^Accounts_Store, a: ^Account) -> (email: 
 	return
 }
 
+// MiniMax Code's account slot: `auth/prod/en/mcode-public/{auth.json,auth-state.json}`.
+accounts_minimax_slot_identity :: proc(s: ^Accounts_Store, a: ^Account) -> (email: string, has: bool) {
+	dir := accounts_slot_dir(s, a)
+	core := fmt.tprintf("%s/auth/prod/en/mcode-public", dir)
+	data, ok := acc_read_regular(fmt.tprintf("%s/auth.json", core))
+	if !ok do return
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := val.(json.Object)
+	if !is_o do return
+	rv, has_records := root["records"]
+	if !has_records do return
+	records, is_rec := rv.(json.Object)
+	if !is_rec do return
+	state_status := ""
+	state_gen := -1
+	if sd, sok := acc_read_regular(fmt.tprintf("%s/auth-state.json", core)); sok {
+		if sv, serr := json.parse(sd, allocator = context.temp_allocator); serr == .None {
+			if so, is_so := sv.(json.Object); is_so {
+				state_status = json_obj_str(so, "status", "")
+				state_gen = json_obj_int(so, "generation", -1)
+			}
+		}
+	}
+	if state_status != "authenticated" && state_status != "expired" do return
+	for _, rec_v in records {
+		rec, is_ro := rec_v.(json.Object)
+		if !is_ro do continue
+		if json_obj_str(rec, "clientId", "") != "mcode-public" do continue
+		if len(json_obj_str(rec, "accessToken", "")) == 0 do continue
+		if json_obj_int(rec, "generation", -1) != state_gen do continue
+		has = true
+		break
+	}
+	if !has do return
+	if pd, pok := acc_read_regular(fmt.tprintf("%s/profile.json", dir)); pok {
+		if pv, perr := json.parse(pd, allocator = context.temp_allocator); perr == .None {
+			if po, is_po := pv.(json.Object); is_po do email = strings.clone(json_obj_str(po, "email", ""))
+		}
+	}
+	return
+}
+
 // Grok auth.json: `{scope: {key, auth_mode, user_id, email, ...}}` (or one credential in an
 // older file). Only the email and user id are returned, never the token in `key`.
 accounts_grok_identity :: proc(data: []u8) -> (email, ident: string, ok: bool) {
@@ -565,6 +628,8 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 			email, has = accounts_opencode_slot_identity(s, &a)
 		case .Muse:
 			email, has = accounts_muse_slot_identity(s, &a)
+		case .MiniMax:
+			email, has = accounts_minimax_slot_identity(s, &a)
 		}
 		if has != a.has_login {a.has_login = has; changed = true}
 		if len(email) > 0 && email != a.name && !a.named {
@@ -822,6 +887,9 @@ accounts_signin_text :: proc(p: Account_Provider, dir: string, shell := SIGNIN_S
 		slot_path = fmt.tprintf("%s/config", dir)
 		vars[0] = {"XDG_CONFIG_HOME", ""}
 		nvars, login = 1, "muse login"
+	case .MiniMax:
+		vars[0] = {"MINIMAX_DATA_DIR", ""}
+		nvars, login = 1, "mcode login"
 	case: return ""
 	}
 	val :: proc(v, dir: string) -> string {return len(v) > 0 ? v : dir}
@@ -983,6 +1051,10 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 		accounts_prepare_muse_slot(s, to)
 		_, has := accounts_muse_slot_identity(s, to)
 		if !has do return false
+	} else if p == .MiniMax {
+		accounts_prepare_minimax_slot(s, to)
+		_, has := accounts_minimax_slot_identity(s, to)
+		if !has do return false
 	}
 	replace_str(&s.active[p], to.id)
 	_ = accounts_save(s)
@@ -1104,7 +1176,7 @@ accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynam
 	return a.id
 }
 
-// Applies the active account of an ACP agent (Grok, OpenCode, Muse Code) by pointing its CLI at
+// Applies the active account of an ACP agent (Grok, OpenCode, Muse Code, MiniMax Code) by pointing its CLI at
 // the account slot's config/auth location; the CLI's own login stays untouched as the fallback.
 accounts_apply_acp_argv :: proc(s: ^Accounts_Store, model_id: string, argv: ^[dynamic]cstring) -> string {
 	lp, ok := account_provider_for_model_id(model_id)
@@ -1123,6 +1195,9 @@ accounts_apply_acp_argv :: proc(s: ^Accounts_Store, model_id: string, argv: ^[dy
 	case .Muse:
 		accounts_prepare_muse_slot(s, a)
 		kv = fmt.tprintf("XDG_CONFIG_HOME=%s/config", slot)
+	case .MiniMax:
+		accounts_prepare_minimax_slot(s, a)
+		kv = fmt.tprintf("MINIMAX_DATA_DIR=%s", slot)
 	case .Claude, .Codex, .Antigravity:
 		return ""
 	}
@@ -1375,6 +1450,8 @@ accounts_view_probe_env :: proc(p: Account_Provider, allocator := context.temp_a
 		append(&out, fmt.tprintf("XDG_DATA_HOME=%s/data", slot))
 	case .Muse:
 		append(&out, fmt.tprintf("XDG_CONFIG_HOME=%s/config", slot))
+	case .MiniMax:
+		append(&out, fmt.tprintf("MINIMAX_DATA_DIR=%s", slot))
 	}
 	return out[:]
 }

@@ -41,6 +41,7 @@ Accounts_OAuth_Config :: struct {
 	redirect_path: string,
 	scopes:        string,
 	token_json:    bool,
+	device_pkce:   bool,
 	fixed_port:    int,
 	fallback_port: int,
 	extra_auth:    []string,
@@ -68,6 +69,8 @@ oa_claude_headers := [?]string{"User-Agent: claude-cli/2.1.280 (external, cli)",
 oa_codex_extra_auth := [?]string{"id_token_add_organizations", "true", "codex_cli_simplified_flow", "true", "originator", "codex_cli_rs"}
 @(private = "file")
 oa_opencode_extra_device := [?]string{"supports_org_scope", "true"}
+@(private = "file")
+oa_minimax_extra_device := [?]string{"audience", "agent-backend"}
 
 accounts_oauth_config :: proc(p: Account_Provider) -> (cfg: Accounts_OAuth_Config, ok: bool) {
 	switch p {
@@ -130,6 +133,17 @@ accounts_oauth_config :: proc(p: Account_Provider) -> (cfg: Accounts_OAuth_Confi
 			token_url = "https://auth.meta.com/oidc/device/token/",
 			verify_base = "https://auth.meta.com",
 		}, true
+	case .MiniMax:
+		return Accounts_OAuth_Config{
+			provider = .MiniMax, kind = .Device_Code,
+			client_id = "mcode-public",
+			device_url = "https://account.minimax.io/oauth2/device/code",
+			token_url = "https://account.minimax.io/oauth2/token",
+			verify_base = "https://account.minimax.io",
+			scopes = "agent.default",
+			device_pkce = true,
+			extra_device = oa_minimax_extra_device[:],
+		}, true
 	}
 	return {}, false
 }
@@ -142,6 +156,7 @@ accounts_oauth_provider_label :: proc(p: Account_Provider) -> string {
 	case .Grok: return "Grok"
 	case .OpenCode: return "OpenCode"
 	case .Muse: return "Muse Code"
+	case .MiniMax: return "MiniMax Code"
 	}
 	return "Provider"
 }
@@ -160,7 +175,6 @@ oa_random :: proc(n: int, allocator := context.temp_allocator) -> string {
 	return oa_b64url(b, allocator)
 }
 
-@(private = "file")
 oa_pkce :: proc(verifier: string) -> string {
 	sum := hash.hash_string(.SHA256, verifier, context.temp_allocator)
 	return oa_b64url(sum)
@@ -658,6 +672,52 @@ oa_write_muse :: proc(slot: string, tok: Accounts_OAuth_Token) -> bool {
 	return accounts_write_slot_text(slot, "config/muse/auth.json", strings.to_string(sb))
 }
 
+@(private = "file")
+oa_write_minimax :: proc(slot: string, tok: Accounts_OAuth_Token, now_unix: i64) -> bool {
+	if len(tok.refresh) == 0 do return false
+	auth_dir := fmt.tprintf("%s/auth", slot)
+	auth_key_dir := auth_dir
+	when ODIN_OS == .Windows {
+		converted, _ := strings.replace_all(auth_dir, "/", "\\", context.temp_allocator)
+		auth_key_dir = converted
+	}
+	seed := strings.builder_make(context.temp_allocator)
+	strings.write_string(&seed, auth_key_dir)
+	strings.write_byte(&seed, 0)
+	strings.write_string(&seed, "mcode-public")
+	account_key := oa_pkce(strings.to_string(seed))
+	record_key := strings.builder_make(context.temp_allocator)
+	strings.write_string(&record_key, "com.minimax.mcode.oauth.prod.en")
+	strings.write_byte(&record_key, 0)
+	strings.write_string(&record_key, account_key)
+	expires_ms := (now_unix + i64(tok.expires_in)) * 1000
+	login_epoch := oa_random(18)
+	auth := strings.builder_make(context.temp_allocator)
+	strings.write_string(&auth, `{"schemaVersion":1,"records":{`)
+	json_write_str(&auth, strings.to_string(record_key))
+	strings.write_string(&auth, `:{"schemaVersion":1,"accessToken":`)
+	json_write_str(&auth, tok.access)
+	strings.write_string(&auth, `,"refreshToken":`)
+	json_write_str(&auth, tok.refresh)
+	strings.write_string(&auth, `,"tokenType":"Bearer","clientId":"mcode-public","scopes":["agent.default"],"audience":"agent-backend",`)
+	fmt.sbprintf(&auth, `"expiresAtMs":%d,"generation":1,"loginEpoch":`, expires_ms)
+	json_write_str(&auth, login_epoch)
+	strings.write_string(&auth, `}}}`)
+	state := strings.builder_make(context.temp_allocator)
+	strings.write_string(&state, `{"schemaVersion":2,"status":"authenticated","storeKind":"file","clientId":"mcode-public","scopes":["agent.default"],"audience":"agent-backend","buildEnv":"prod","region":"en","generation":1,`)
+	fmt.sbprintf(&state, `"expiresAtMs":%d}`, expires_ms)
+	if !accounts_write_slot_text(slot, "auth/prod/en/mcode-public/auth.json", strings.to_string(auth)) do return false
+	if !accounts_write_slot_text(slot, "auth/prod/en/mcode-public/auth-state.json", strings.to_string(state)) do return false
+	if len(tok.email) > 0 {
+		psb := strings.builder_make(context.temp_allocator)
+		strings.write_string(&psb, `{"email":`)
+		json_write_str(&psb, tok.email)
+		strings.write_byte(&psb, '}')
+		_ = accounts_write_slot_text(slot, "profile.json", strings.to_string(psb))
+	}
+	return true
+}
+
 accounts_oauth_store_credential :: proc(provider: Account_Provider, slot_dir: string, tok: Accounts_OAuth_Token) -> bool {
 	cfg, ok := accounts_oauth_config(provider)
 	if !ok do return false
@@ -676,6 +736,8 @@ accounts_oauth_store_credential :: proc(provider: Account_Provider, slot_dir: st
 		return oa_write_opencode(slot_dir, tok, now)
 	case .Muse:
 		return oa_write_muse(slot_dir, tok)
+	case .MiniMax:
+		return oa_write_minimax(slot_dir, tok, now)
 	}
 	return false
 }
@@ -893,9 +955,10 @@ oa_run_auth_code :: proc(a: ^Acc_OAuth_Args, cfg: Accounts_OAuth_Config) {
 
 @(private = "file")
 oa_run_device :: proc(a: ^Acc_OAuth_Args, cfg: Accounts_OAuth_Config) {
-	fields := make([dynamic]string, 0, 8, context.temp_allocator)
+	fields := make([dynamic]string, 0, 10, context.temp_allocator)
 	append(&fields, "client_id", cfg.client_id)
 	if len(cfg.scopes) > 0 do append(&fields, "scope", cfg.scopes)
+	if cfg.device_pkce do append(&fields, "code_challenge", oa_pkce(a.verifier), "code_challenge_method", "S256")
 	append(&fields, ..cfg.extra_device)
 	status, o, parsed := oa_post_fields(cfg, cfg.device_url, fields[:])
 	if !parsed || status < 200 || status >= 300 {
@@ -936,6 +999,7 @@ oa_run_device :: proc(a: ^Acc_OAuth_Args, cfg: Accounts_OAuth_Config) {
 		if !oa_wait_wake(a.wake_r, i32(min(i64(interval) * 1000, left))) do return
 		clear(&fields)
 		append(&fields, "grant_type", "urn:ietf:params:oauth:grant-type:device_code", "client_id", cfg.client_id, "device_code", device_code)
+		if cfg.device_pkce do append(&fields, "code_verifier", a.verifier)
 		append(&fields, ..cfg.extra_token)
 		res := oa_exchange_fields(cfg, fields[:], allow_pending = true)
 		switch res.kind {
@@ -1141,6 +1205,8 @@ test_accounts_oauth_configs_and_tokens :: proc(t: ^testing.T) {
 			testing.expect(t, len(cfg.device_url) > 0 && len(cfg.token_url) > 0, "device config")
 		}
 	}
+	mm, mm_ok := accounts_oauth_config(.MiniMax)
+	testing.expect(t, mm_ok && mm.kind == .Device_Code && mm.device_pkce && mm.client_id == "mcode-public" && mm.scopes == "agent.default" && accounts_oauth_provider_label(.MiniMax) == "MiniMax Code", "minimax device flow")
 	tok := Accounts_OAuth_Token{access = "access-1", refresh = "refresh-1", token_type = "Bearer", email = "user@example.com", expires_in = 3600}
 	raw := accounts_oauth_token_json_agy(tok, 1800000000)
 	testing.expect(t, strings.contains(raw, `"auth_method":"consumer"`) && strings.contains(raw, `"id_token_email":"user@example.com"`), raw)

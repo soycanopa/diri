@@ -218,12 +218,14 @@ test_accounts_signin_text_per_shell :: proc(t: ^testing.T) {
 	ev(t, accounts_signin_text(.Grok, "/Users/ana/grok-1", .Posix), "env GROK_AUTH_PATH='/Users/ana/grok-1/auth.json' grok login")
 	ev(t, accounts_signin_text(.OpenCode, "/Users/ana/opencode-1", .Posix), "env XDG_DATA_HOME='/Users/ana/opencode-1/data' opencode auth login")
 	ev(t, accounts_signin_text(.Muse, "/Users/ana/muse-1", .Posix), "env XDG_CONFIG_HOME='/Users/ana/muse-1/config' muse login")
+	ev(t, accounts_signin_text(.MiniMax, "/Users/ana/minimax-1", .Posix), "env MINIMAX_DATA_DIR='/Users/ana/minimax-1' mcode login")
 	ev(t, accounts_signin_text(.Claude, dir, .PowerShell), "$was = $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; $env:CLAUDE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; claude auth login } finally { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR = $was }")
 	ev(t, accounts_signin_text(.Codex, "C:/Users/O\u2019Neil/codex-1", .PowerShell), "$was = $env:CODEX_HOME; try { $env:CODEX_HOME = 'C:/Users/O\u2019\u2019Neil/codex-1'; codex login } finally { $env:CODEX_HOME = $was }")
 	ev(t, accounts_signin_text(.Antigravity, "C:/g", .PowerShell), "$was = $env:ANTIGRAVITY_APP_DATA_DIR, $env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE; try { $env:ANTIGRAVITY_APP_DATA_DIR = 'C:/g'; $env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'; agy login } finally { $env:ANTIGRAVITY_APP_DATA_DIR, $env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE = $was }")
 	ev(t, accounts_signin_text(.Grok, "C:/g", .PowerShell), "$was = $env:GROK_AUTH_PATH; try { $env:GROK_AUTH_PATH = 'C:/g/auth.json'; grok login } finally { $env:GROK_AUTH_PATH = $was }")
 	ev(t, accounts_signin_text(.OpenCode, "C:/g", .PowerShell), "$was = $env:XDG_DATA_HOME; try { $env:XDG_DATA_HOME = 'C:/g/data'; opencode auth login } finally { $env:XDG_DATA_HOME = $was }")
 	ev(t, accounts_signin_text(.Muse, "C:/g", .PowerShell), "$was = $env:XDG_CONFIG_HOME; try { $env:XDG_CONFIG_HOME = 'C:/g/config'; muse login } finally { $env:XDG_CONFIG_HOME = $was }")
+	ev(t, accounts_signin_text(.MiniMax, "C:/g", .PowerShell), "$was = $env:MINIMAX_DATA_DIR; try { $env:MINIMAX_DATA_DIR = 'C:/g'; mcode login } finally { $env:MINIMAX_DATA_DIR = $was }")
 }
 
 // The same line run by this system's shell, the login swapped for a print of the folder it is given.
@@ -239,6 +241,7 @@ test_accounts_signin_text_runs :: proc(t: ^testing.T) {
 		{.Grok, "grok login", "GROK_AUTH_PATH", "/auth.json"},
 		{.OpenCode, "opencode auth login", "XDG_DATA_HOME", "/data"},
 		{.Muse, "muse login", "XDG_CONFIG_HOME", "/config"},
+		{.MiniMax, "mcode login", "MINIMAX_DATA_DIR", ""},
 	}
 	for l in logins {
 		show := fmt.tprintf("[Console]::Write($env:%s)" when ODIN_OS == .Windows else `sh -c 'printf %%s "$%s"'`, l.var)
@@ -385,6 +388,7 @@ test_accounts_oauth_provider_slots :: proc(t: ^testing.T) {
 		{.Grok, {access = "grok-access", refresh = "grok-refresh", email = "grok@example.com", expires_in = 3600}, "auth.json", "GROK_AUTH_PATH"},
 		{.OpenCode, {access = "oc-access", refresh = "oc-refresh", email = "oc@example.com", org_id = "org-1", expires_in = 3600}, "data/opencode/auth.json", "XDG_DATA_HOME"},
 		{.Muse, {access = "dca:fake", email = "muse@example.com", expires_in = 3600}, "config/muse/auth.json", "XDG_CONFIG_HOME"},
+		{.MiniMax, {access = "mm-access", refresh = "mm-refresh", email = "mm@example.com", expires_in = 3600}, "auth/prod/en/mcode-public/auth.json", "MINIMAX_DATA_DIR"},
 	}
 	for c in cases {
 		a := accounts_new_slot(&s, c.p)
@@ -398,6 +402,32 @@ test_accounts_oauth_provider_slots :: proc(t: ^testing.T) {
 		if c.p != .Codex do testing.expect_value(t, a.name, c.tok.email)
 		testing.expect(t, accounts_activate(&s, a))
 	}
+	// MiniMax's state file and hashed record key match its isolated data dir, and its CLI reads it.
+	mm := accounts_find(&s, s.active[.MiniMax])
+	mm_slot := accounts_own_slot_dir(&s, mm)
+	testing.expect(t, mm != nil && mm.name == "mm@example.com" && mm.has_login)
+	testing.expect_value(t, at_mode(fmt.tprintf("%s/auth/prod/en/mcode-public/auth-state.json", mm_slot)), u32(0o600))
+	mm_state := at_read(fmt.tprintf("%s/auth/prod/en/mcode-public/auth-state.json", mm_slot))
+	testing.expect(t, strings.contains(mm_state, `"status":"authenticated"`) && strings.contains(mm_state, `"region":"en"`), mm_state)
+	mm_auth := at_read(fmt.tprintf("%s/auth/prod/en/mcode-public/auth.json", mm_slot))
+	// The record key is sha256(authDir NUL "mcode-public"), NUL, base64url (oa_pkce is that hash).
+	seed := strings.builder_make(context.temp_allocator)
+	strings.write_string(&seed, mm_slot)
+	strings.write_string(&seed, "/auth")
+	strings.write_byte(&seed, 0)
+	strings.write_string(&seed, "mcode-public")
+	mm_key := oa_pkce(strings.to_string(seed))
+	testing.expect(t, strings.contains(mm_auth, mm_key), "record key hashes the slot auth dir")
+	testing.expect(t, strings.contains(mm_auth, `"accessToken":"mm-access"`) && strings.contains(mm_auth, `"refreshToken":"mm-refresh"`) && strings.contains(mm_auth, `"clientId":"mcode-public"`), mm_auth)
+
+	// New slots have readable default labels for the newer agents too.
+	oc_blank := accounts_new_slot(&s, .OpenCode)
+	muse_blank := accounts_new_slot(&s, .Muse)
+	mm_blank := accounts_new_slot(&s, .MiniMax)
+	testing.expect_value(t, oc_blank.name, "OpenCode account 2")
+	testing.expect_value(t, muse_blank.name, "Muse Code account 2")
+	testing.expect_value(t, mm_blank.name, "MiniMax Code account 2")
+
 	// Claude runs with CLAUDE_CONFIG_DIR at the slot and keeps a shared projects link.
 	cl := accounts_find(&s, s.active[.Claude])
 	cl_slot := accounts_own_slot_dir(&s, cl)
@@ -413,6 +443,7 @@ test_accounts_oauth_provider_slots :: proc(t: ^testing.T) {
 	for c in ([?]struct {id, want: string}{
 		{"acp:opencode/fake/model", fmt.tprintf("XDG_DATA_HOME=%s/data", accounts_own_slot_dir(&s, oc))},
 		{"acp:muse", fmt.tprintf("XDG_CONFIG_HOME=%s/config", accounts_own_slot_dir(&s, mo))},
+		{"acp:minimax/fake/model", fmt.tprintf("MINIMAX_DATA_DIR=%s", accounts_own_slot_dir(&s, mm))},
 	}) {
 		av := make([dynamic]cstring, 0, 4, context.temp_allocator)
 		append(&av, cstring("/usr/bin/env"), cstring("PATH=x"), cstring("prog"), nil)

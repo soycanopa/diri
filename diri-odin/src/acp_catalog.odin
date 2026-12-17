@@ -53,6 +53,7 @@ ACP_AGENTS := [?]Acp_Agent_Manifest{
 	{id = "mistral-vibe", name = "Mistral Vibe", bins = {"vibe-acp"}, args = {}, install = "uv tool install mistral-vibe", logo = -1},
 	{id = "kilo", name = "Kilo", bins = {"kilo"}, args = {"acp"}, install = "npm install -g @kilocode/cli", logo = -1},
 	{id = "muse", name = "Muse Code", bins = {"muse"}, args = {"acp"}, install = "curl -fsSL https://api.meta.ai/muse-launcher.sh | bash", logo = 16},
+	{id = "minimax", name = "MiniMax Code", bins = {"mcode"}, args = {"acp"}, install = "npm install -g @minimax-ai/code --allow-scripts=@minimax-ai/code,better-sqlite3 --registry=https://registry.npmjs.org/", logo = 17, dirs = {".minimax-code/bin"}},
 }
 
 // Tests: look only in these dirs (no $HOME, no PATH).

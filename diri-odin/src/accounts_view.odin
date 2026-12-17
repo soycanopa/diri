@@ -17,7 +17,7 @@ Accounts_Page :: struct {
 	id_len:    [ACC_ROWS_MAX]int,
 	use_r:     [ACC_ROWS_MAX]Rect,
 	remove_r:  [ACC_ROWS_MAX]Rect,
-	add_r:     [6]Rect, // Claude, Codex, Antigravity, Grok, OpenCode, Muse Code
+	add_r:     [7]Rect, // Claude, Codex, Antigravity, Grok, OpenCode, Muse Code, MiniMax Code
 	rotate_r:  Rect,
 	drawn_at:  time.Tick,
 	asked_at:  time.Tick,
@@ -38,12 +38,14 @@ Acc_Str :: enum u8 {
 	Add_Grok,
 	Add_OpenCode,
 	Add_Muse,
+	Add_MiniMax,
 	Claude,
 	Codex,
 	Antigravity,
 	Grok,
 	OpenCode,
 	Muse,
+	MiniMax,
 	Signing_In,
 	Signing_In_Code,
 	In_Use,
@@ -67,12 +69,14 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Add_Grok      = "Add Grok account",
 		.Add_OpenCode  = "Add OpenCode account",
 		.Add_Muse      = "Add Muse Code account",
+		.Add_MiniMax   = "Add MiniMax Code account",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
 		.Antigravity   = "Antigravity",
 		.Grok          = "Grok",
 		.OpenCode      = "OpenCode",
 		.Muse          = "Muse Code",
+		.MiniMax       = "MiniMax Code",
 		.Signing_In    = "Waiting for sign-in…",
 		.Signing_In_Code = "Waiting for sign-in… · code %s",
 		.In_Use        = "In use",
@@ -94,12 +98,14 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Add_Grok      = "Añadir cuenta de Grok",
 		.Add_OpenCode  = "Añadir cuenta de OpenCode",
 		.Add_Muse      = "Añadir cuenta de Muse Code",
+		.Add_MiniMax   = "Añadir cuenta de MiniMax Code",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
 		.Antigravity   = "Antigravity",
 		.Grok          = "Grok",
 		.OpenCode      = "OpenCode",
 		.Muse          = "Muse Code",
+		.MiniMax       = "MiniMax Code",
 		.Signing_In    = "Esperando inicio de sesión…",
 		.Signing_In_Code = "Esperando inicio de sesión… · código %s",
 		.In_Use        = "En uso",
@@ -121,12 +127,14 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Add_Grok      = "添加 Grok 账户",
 		.Add_OpenCode  = "添加 OpenCode 账户",
 		.Add_Muse      = "添加 Muse Code 账户",
+		.Add_MiniMax   = "添加 MiniMax Code 账户",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
 		.Antigravity   = "Antigravity",
 		.Grok          = "Grok",
 		.OpenCode      = "OpenCode",
 		.Muse          = "Muse Code",
+		.MiniMax       = "MiniMax Code",
 		.Signing_In    = "正在等待登录…",
 		.Signing_In_Code = "正在等待登录… · 验证码 %s",
 		.In_Use        = "使用中",
@@ -152,6 +160,7 @@ account_provider_logo :: proc(p: Account_Provider) -> i32 {
 	case .Grok:   return 15
 	case .OpenCode: return 4
 	case .Muse:   return 16
+	case .MiniMax: return 17
 	}
 	return -1
 }
@@ -201,18 +210,22 @@ accounts_row_status :: proc(loc: Locale, s: ^Accounts_Store, a: ^Account, active
 // Empty Accounts: four centered provider cards, each with its brand icon, to add the first login.
 @(private = "file")
 acc_draw_cards :: proc(dl: ^Draw_List, loc: Locale, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool) {
-	provs := [6]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse}
-	names := [6]Acc_Str{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse}
+	provs := [7]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}
+	names := [7]Acc_Str{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}
 	CARD_H :: f32(128.0)
 	GAP :: f32(14.0)
 	pw := max(260.0, pane_r.w - 56.0)
-	cols := 3
-	card_w := min(180.0, (pw - GAP * 2.0) / 3.0)
+	cols := 4
+	card_w := min(170.0, (pw - GAP * 3.0) / 4.0)
+	if card_w < 118.0 {
+		cols = 3
+		card_w = min(190.0, (pw - GAP * 2.0) / 3.0)
+	}
 	if card_w < 104.0 {
 		cols = 2
 		card_w = min(220.0, (pw - GAP) / 2.0)
 	}
-	rows := 6 / cols
+	rows := (7 + cols - 1) / cols
 	total_w := f32(cols) * card_w + f32(cols - 1) * GAP
 	total_h := f32(rows) * CARD_H + f32(rows - 1) * GAP
 	start_x := pane_r.x + (pane_r.w - total_w) * 0.5
@@ -220,7 +233,7 @@ acc_draw_cards :: proc(dl: ^Draw_List, loc: Locale, pane_r: Rect, th: ^Theme, mx
 	area_h := max(CARD_H, pane_r.h - 62.0 - 28.0)
 	start_y := area_top + max(0.0, (area_h - total_h) * 0.5)
 
-	for k in 0 ..< 6 {
+	for k in 0 ..< 7 {
 		col := k % cols
 		row := k / cols
 		cr := Rect{start_x + f32(col) * (card_w + GAP), start_y + f32(row) * (CARD_H + GAP), card_w, CARD_H}
@@ -265,7 +278,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 
 	y := pane_r.y + 62
 	g_accp.rotate_r = {}
-	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Antigravity) >= 2 || accounts_count(s, .Grok) >= 2 || accounts_count(s, .OpenCode) >= 2 || accounts_count(s, .Muse) >= 2 {
+	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Antigravity) >= 2 || accounts_count(s, .Grok) >= 2 || accounts_count(s, .OpenCode) >= 2 || accounts_count(s, .Muse) >= 2 || accounts_count(s, .MiniMax) >= 2 {
 		rt := atr(loc, .Rotate)
 		t_r := Rect{px, y + 5, min(pw - 60, measure_text(rt, 13.5, .Regular) + 4), 20}
 		draw_text_ellipsized(dl, rt, px, t_r, pw - 60, 13.5, th.text, .Regular)
@@ -279,7 +292,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	g_accp.count = 0
-	for p in ([6]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse}) {
+	for p in ([7]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}) {
 		if accounts_count(s, p) == 0 do continue
 		p_lbl: Acc_Str = .Claude
 		if p == .Codex do p_lbl = .Codex
@@ -287,6 +300,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 		else if p == .Grok do p_lbl = .Grok
 		else if p == .OpenCode do p_lbl = .OpenCode
 		else if p == .Muse do p_lbl = .Muse
+		else if p == .MiniMax do p_lbl = .MiniMax
 		draw_text_ellipsized(dl, atr(loc, p_lbl), px, Rect{px, y, pw, 20}, pw, 12.0, th.text_muted, .Regular)
 		y += 24
 		for &a in s.accounts {
@@ -346,21 +360,21 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	// One add button per agent, with its brand icon, centered and wrapping cleanly when narrow.
-	add_ids := [6]Acc_Str{.Add_Claude, .Add_Codex, .Add_Antigravity, .Add_Grok, .Add_OpenCode, .Add_Muse}
-	add_provs := [6]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse}
+	add_ids := [7]Acc_Str{.Add_Claude, .Add_Codex, .Add_Antigravity, .Add_Grok, .Add_OpenCode, .Add_Muse, .Add_MiniMax}
+	add_provs := [7]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}
 	ADD_PAD :: f32(10.0)
 	ADD_LOGO :: f32(14.0)
 	ADD_GAP :: f32(6.0)
 	ADD_SPACE :: f32(8.0)
-	add_w: [6]f32
-	for k in 0 ..< 6 {
+	add_w: [7]f32
+	for k in 0 ..< 7 {
 		add_w[k] = ADD_PAD + ADD_LOGO + ADD_GAP + measure_text(atr(loc, add_ids[k]), 12.5, .Regular) + ADD_PAD
 	}
-	row_items: [6][6]int
-	row_n: [6]int
+	row_items: [7][7]int
+	row_n: [7]int
 	row := 0
 	cur_w: f32 = 0
-	for k in 0 ..< 6 {
+	for k in 0 ..< 7 {
 		w := add_w[k]
 		if row_n[row] > 0 && cur_w + ADD_SPACE + w > pw {
 			row += 1
@@ -432,8 +446,8 @@ accounts_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		accounts_client_rotate(&app.client, s.rotate)
 		return true
 	}
-	add_provs := [6]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse}
-	for k in 0 ..< 6 {
+	add_provs := [7]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}
+	for k in 0 ..< 7 {
 		if rect_contains(g_accp.add_r[k], x, y) {
 			accounts_client_add(&app.client, add_provs[k])
 			return true
