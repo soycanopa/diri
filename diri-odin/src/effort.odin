@@ -1,5 +1,6 @@
 package diri
 
+import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
@@ -91,17 +92,37 @@ effort_options :: proc(spec: Model_Spec, out: ^[16]Effort_Level) -> int {
 
 // ── Composer choice (main thread), persisted in ~/.diri-odin/effort.json ────
 
+Effort_Acp_Entry :: struct {
+	agent:  string, // base model ID, "acp:grok-build"
+	effort: Effort_Level,
+}
+
 when ODIN_TEST { // one app per test thread, like the model (model_catalog.odin)
 	@(private = "file", thread_local) g_effort_sel:    [Agent_Provider]Effort_Level
+	@(private = "file", thread_local) g_effort_acp:    [dynamic]Effort_Acp_Entry
 	@(private = "file", thread_local) g_effort_loaded: bool
 } else {
 	@(private = "file") g_effort_sel:    [Agent_Provider]Effort_Level
+	@(private = "file") g_effort_acp:    [dynamic]Effort_Acp_Entry
 	@(private = "file") g_effort_loaded: bool
 }
 
 @(private = "file")
 effort_path :: proc() -> string {
 	return fmt.tprintf("%s/effort.json", diri_ensure_data_dir())
+}
+
+@(private = "file")
+effort_acp_clear_unlocked :: proc() {
+	for e in g_effort_acp do delete(e.agent, runtime.heap_allocator())
+	clear(&g_effort_acp)
+}
+
+@(private = "file")
+effort_parse_saved :: proc(s: string) -> (Effort_Level, bool) {
+	t := strings.to_lower(strings.trim_space(s), context.temp_allocator)
+	if len(t) == 0 || t == "default" || t == "auto" do return .Default, true
+	return effort_parse(t)
 }
 
 @(private = "file")
@@ -116,7 +137,19 @@ effort_load :: proc() {
 	obj, ok := val.(json.Object)
 	if !ok do return
 	for p in Agent_Provider {
-		if e, ok_e := effort_parse(json_obj_str(obj, provider_name(p), "")); ok_e do g_effort_sel[p] = e
+		if e, ok_e := effort_parse_saved(json_obj_str(obj, provider_name(p), "")); ok_e do g_effort_sel[p] = e
+	}
+	effort_acp_clear_unlocked()
+	for key, v in obj {
+		k := string(key)
+		if !strings.has_prefix(k, ACP_MODEL_PREFIX) do continue
+		base, _ := acp_model_split(k)
+		if len(base) <= len(ACP_MODEL_PREFIX) do continue
+		str, is_s := v.(json.String)
+		if !is_s do continue
+		e, ok_e := effort_parse_saved(string(str))
+		if !ok_e do continue
+		append(&g_effort_acp, Effort_Acp_Entry{agent = strings.clone(base, runtime.heap_allocator()), effort = e})
 	}
 }
 
@@ -126,15 +159,8 @@ effort_reload :: proc() {
 	effort_load()
 }
 
-effort_selected :: proc(p: Agent_Provider) -> Effort_Level {
-	effort_load()
-	return g_effort_sel[p]
-}
-
-effort_select :: proc(p: Agent_Provider, e: Effort_Level) {
-	effort_load()
-	if g_effort_sel[p] == e do return
-	g_effort_sel[p] = e
+@(private = "file")
+effort_save_unlocked :: proc() {
 	when ODIN_TEST do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_byte(&sb, '{')
@@ -147,21 +173,108 @@ effort_select :: proc(p: Agent_Provider, e: Effort_Level) {
 		strings.write_byte(&sb, ':')
 		json_write_str(&sb, effort_wire(g_effort_sel[prov]))
 	}
+	for e in g_effort_acp {
+		if len(e.agent) == 0 do continue
+		if !first do strings.write_byte(&sb, ',')
+		first = false
+		json_write_str(&sb, e.agent)
+		strings.write_byte(&sb, ':')
+		json_write_str(&sb, e.effort == .Default ? "default" : effort_wire(e.effort))
+	}
 	strings.write_string(&sb, "}\n")
 	path := effort_path()
 	tmp := fmt.tprintf("%s.tmp", path)
 	if os.write_entire_file(tmp, transmute([]u8)strings.to_string(sb)) == nil do _ = os.rename(tmp, path)
 }
 
-// The level a send with `spec` uses: the provider's choice when the model supports it.
+effort_selected :: proc(p: Agent_Provider) -> Effort_Level {
+	effort_load()
+	return g_effort_sel[p]
+}
+
+effort_select :: proc(p: Agent_Provider, e: Effort_Level) {
+	effort_load()
+	changed := g_effort_sel[p] != e
+	g_effort_sel[p] = e
+	if p == .Acp {
+		// Legacy shared selector: apply to per-agent choices too.
+		for &entry in g_effort_acp {
+			if entry.effort != e {entry.effort = e; changed = true}
+		}
+	}
+	if !changed do return
+	effort_save_unlocked()
+}
+
+effort_acp_base :: proc(agent_id: string) -> string {
+	base, _ := acp_model_split(strings.trim_space(agent_id))
+	if len(base) <= len(ACP_MODEL_PREFIX) || !strings.has_prefix(base, ACP_MODEL_PREFIX) do return ""
+	return base
+}
+
+// Reasoning effort chosen for one ACP agent (falls back to the shared ACP choice).
+effort_selected_acp :: proc(agent_id: string) -> Effort_Level {
+	base := effort_acp_base(agent_id)
+	if len(base) == 0 do return .Default
+	effort_load()
+	for e in g_effort_acp do if e.agent == base do return e.effort
+	return g_effort_sel[.Acp]
+}
+
+effort_select_acp :: proc(agent_id: string, e: Effort_Level) {
+	base := effort_acp_base(agent_id)
+	if len(base) == 0 do return
+	effort_load()
+	changed := false
+	if g_effort_sel[.Acp] != e {
+		g_effort_sel[.Acp] = e // keep effort_selected(.Acp) in step with the latest pick
+		changed = true
+	}
+	found := false
+	for &entry in g_effort_acp {
+		if entry.agent == base {
+			found = true
+			if entry.effort != e {entry.effort = e; changed = true}
+			break
+		}
+	}
+	if !found {
+		append(&g_effort_acp, Effort_Acp_Entry{agent = strings.clone(base, runtime.heap_allocator()), effort = e})
+		changed = true
+	}
+	if changed do effort_save_unlocked()
+}
+
+// Selects effort for the target a spec runs on: per ACP agent, or per built-in provider.
+effort_selected_for_spec :: proc(spec: Model_Spec) -> Effort_Level {
+	if spec.provider == .Acp {
+		base := effort_acp_base(spec.id)
+		if len(base) > 0 do return effort_selected_acp(base)
+		return g_effort_sel[.Acp] // .Acp with malformed ID
+	}
+	return effort_selected(spec.provider)
+}
+
+effort_select_for_spec :: proc(spec: Model_Spec, e: Effort_Level) {
+	if spec.provider == .Acp {
+		base := effort_acp_base(spec.id)
+		if len(base) > 0 {
+			effort_select_acp(base, e)
+			return
+		}
+	}
+	effort_select(spec.provider, e)
+}
+
+// The level a send with `spec` uses: the target's choice when the model supports it.
 effort_for_spec :: proc(spec: Model_Spec) -> Effort_Level {
-	e := effort_selected(spec.provider)
-	return e in spec.efforts ? e : .Default
+	e := effort_selected_for_spec(spec)
+	return e in model_effective_efforts(spec) ? e : .Default
 }
 
 // Clamps a requested level to what the model supports (daemon side).
 effort_clamp :: proc(spec: Model_Spec, e: Effort_Level) -> Effort_Level {
-	return e in spec.efforts ? e : .Default
+	return e in model_effective_efforts(spec) ? e : .Default
 }
 
 // Composer trigger text: the model name, plus the level when one is chosen.

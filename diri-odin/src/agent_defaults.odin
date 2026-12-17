@@ -34,6 +34,12 @@ Agent_Default_Entry :: struct {
 	env_vars:      string, // KEY=VALUE pairs injected into spawned agent processes
 }
 
+// Per-ACP-agent default model ("acp:grok-build" -> "acp:grok-build/grok-4.7").
+Acp_Agent_Default :: struct {
+	agent:         string,
+	default_model: string,
+}
+
 Agent_Env_Pair :: struct {
 	key:   string,
 	value: string,
@@ -59,6 +65,7 @@ when ODIN_TEST {
 	@(private = "file", thread_local) g_agent_def_acp_off:  [dynamic]string
 	@(private = "file", thread_local) g_agent_def_models_off: [dynamic]string
 	@(private = "file", thread_local) g_agent_def_favorites:  [dynamic]string
+	@(private = "file", thread_local) g_agent_def_acp_defaults: [dynamic]Acp_Agent_Default
 	@(private = "file", thread_local) g_agent_def_loaded:   bool
 	@(private = "file", thread_local) g_agent_diag:         [Agent_Provider]Agent_Diag
 } else {
@@ -66,6 +73,7 @@ when ODIN_TEST {
 	@(private = "file") g_agent_def_acp_off:  [dynamic]string
 	@(private = "file") g_agent_def_models_off: [dynamic]string
 	@(private = "file") g_agent_def_favorites:  [dynamic]string
+	@(private = "file") g_agent_def_acp_defaults: [dynamic]Acp_Agent_Default
 	@(private = "file") g_agent_def_loaded:   bool
 	@(private = "file") g_agent_def_mu:       sync.Mutex
 	@(private = "file") g_agent_diag:         [Agent_Provider]Agent_Diag
@@ -156,32 +164,95 @@ provider_supported_efforts :: proc(p: Agent_Provider) -> Effort_Set {
 	return out
 }
 
-// Spec for a provider's "(default)" entry: inherits the agent's Settings default model, or the CLI default.
+// Spec for a provider's Default row: inherits the agent's Settings default model, or the CLI default.
 model_cli_default_spec :: proc(p: Agent_Provider) -> Model_Spec {
 	eff := provider_supported_efforts(p)
 	switch p {
 	case .Claude:
-		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = 0, efforts = eff}
+		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Default", short = "Default", provider = .Claude, logo_id = 0, efforts = eff}
 	case .Codex:
-		return Model_Spec{id = CODEX_DEFAULT_MODEL_ID, label = "Codex (default)", short = "Codex", provider = .Codex, logo_id = 1, efforts = eff}
+		return Model_Spec{id = CODEX_DEFAULT_MODEL_ID, label = "Default", short = "Default", provider = .Codex, logo_id = 1, efforts = eff}
 	case .Antigravity:
-		return Model_Spec{id = ANTIGRAVITY_DEFAULT_MODEL_ID, label = "Antigravity (default)", short = "Antigravity", provider = .Antigravity, logo_id = 3, efforts = eff}
+		return Model_Spec{id = ANTIGRAVITY_DEFAULT_MODEL_ID, label = "Default", short = "Default", provider = .Antigravity, logo_id = 3, efforts = eff}
 	case .Acp:
 		return {}
 	}
 	return {}
 }
 
+// The model Settings › Agents names as a provider's or ACP agent's default, as a spec. False
+// when none is configured (the CLI/agent uses its own default).
+model_default_configured_spec :: proc(id: string) -> (Model_Spec, bool) {
+	if p, is_def := model_cli_default_provider(id); is_def {
+		if dm := agent_defaults_model(p); len(dm) > 0 && !model_is_cli_default(dm) {
+			s := model_spec_by_id(dm)
+			if s.provider == p do return s, true
+		}
+		return {}, false
+	}
+	base, sub := acp_model_split(id)
+	if len(base) > len(ACP_MODEL_PREFIX) && strings.has_prefix(base, ACP_MODEL_PREFIX) && len(sub) == 0 {
+		if dm := agent_defaults_acp_model(base); len(dm) > 0 {
+			s := model_spec_by_id(dm)
+			rbase, _ := acp_model_split(s.id)
+			if s.provider == .Acp && rbase == base do return s, true
+		}
+	}
+	return {}, false
+}
+
+// Text shown at the right of a Default row: the configured model's name, else the fallback.
+model_default_row_tag :: proc(id: string) -> string {
+	if s, ok := model_default_configured_spec(id); ok {
+		if len(s.label) > 0 do return s.label
+	}
+	base, sub := acp_model_split(id)
+	if len(base) > len(ACP_MODEL_PREFIX) && strings.has_prefix(base, ACP_MODEL_PREFIX) && len(sub) == 0 do return "Agent default"
+	return "CLI default"
+}
+
+// The spec whose effort levels a Default row/sentinel uses.
+model_default_ui_spec :: proc(id: string) -> (Model_Spec, bool) {
+	if p, is_def := model_cli_default_provider(id); is_def do return model_cli_default_spec(p), true
+	base, sub := acp_model_split(id)
+	if len(base) > len(ACP_MODEL_PREFIX) && strings.has_prefix(base, ACP_MODEL_PREFIX) && len(sub) == 0 {
+		if s, ok := model_default_configured_spec(id); ok do return s, true
+		return model_spec_by_id(id), true
+	}
+	return {}, false
+}
+
+// Effort levels that matter for a spec: its own, plus a configured default model's when the spec
+// is a Default sentinel.
+model_effective_efforts :: proc(spec: Model_Spec) -> Effort_Set {
+	out := spec.efforts
+	if resolved, ok := model_default_configured_spec(spec.id); ok do out |= resolved.efforts
+	return out
+}
+
 // Resolves a spec right before launching a CLI turn:
 // - Explicit model IDs stay as-is.
-// - `"<provider>:default"` resolves to that agent's Settings default_model if configured; otherwise
-//   stays `"<provider>:default"` so the runner omits --model / -m and inherits the CLI's default.
+// - `"<provider>:default"` / bare `"acp:<agent>"` resolves to that agent's Settings default_model
+//   if configured; otherwise stays as a default sentinel so the runner omits --model / -m and
+//   inherits the CLI's or agent's own default.
 model_resolve_for_launch :: proc(spec_in: Model_Spec) -> Model_Spec {
 	spec := spec_in
 	if p, is_def := model_cli_default_provider(spec.id); is_def {
 		if dm := agent_defaults_model(p); len(dm) > 0 && !model_is_cli_default(dm) {
 			resolved := model_spec_by_id(dm)
 			if resolved.provider == p {
+				resolved.effort = effort_clamp(resolved, spec.effort)
+				return resolved
+			}
+		}
+		return spec
+	}
+	base, sub := acp_model_split(spec.id)
+	if len(base) > len(ACP_MODEL_PREFIX) && strings.has_prefix(base, ACP_MODEL_PREFIX) && len(sub) == 0 {
+		if dm := agent_defaults_acp_model(base); len(dm) > 0 {
+			resolved := model_spec_by_id(dm)
+			rbase, _ := acp_model_split(dm)
+			if resolved.provider == .Acp && rbase == base {
 				resolved.effort = effort_clamp(resolved, spec.effort)
 				return resolved
 			}
@@ -236,6 +307,16 @@ agent_def_clear_favorites_unlocked :: proc() {
 }
 
 @(private = "file")
+agent_def_clear_acp_defaults_unlocked :: proc() {
+	h := runtime.heap_allocator()
+	for e in g_agent_def_acp_defaults {
+		delete(e.agent, h)
+		delete(e.default_model, h)
+	}
+	clear(&g_agent_def_acp_defaults)
+}
+
+@(private = "file")
 agent_defaults_decode_unlocked :: proc(text: string) {
 	val, jerr := json.parse_string(text, allocator = context.temp_allocator)
 	if jerr != .None do return
@@ -279,6 +360,23 @@ agent_defaults_decode_unlocked :: proc(text: string) {
 		for item in arr {
 			s, is_s := item.(json.String)
 			if is_s && len(s) > 0 do append(&g_agent_def_favorites, strings.clone(string(s), h))
+		}
+	}
+	agent_def_clear_acp_defaults_unlocked()
+	if adm, has_ad := root["acp_defaults"].(json.Object); has_ad {
+		for agent_key, av in adm {
+			base, _ := acp_model_split(strings.trim_space(agent_key))
+			if len(base) <= len(ACP_MODEL_PREFIX) || !strings.has_prefix(base, ACP_MODEL_PREFIX) do continue
+			ao, is_ao := av.(json.Object)
+			if !is_ao do continue
+			dm := strings.trim_space(json_obj_str(ao, "default_model", ""))
+			if len(dm) == 0 || model_is_cli_default(dm) || dm == base do continue
+			if !strings.has_prefix(dm, fmt.aprintf("%s/", base, allocator = context.temp_allocator)) do continue
+			h := runtime.heap_allocator()
+			append(&g_agent_def_acp_defaults, Acp_Agent_Default{
+				agent         = strings.clone(base, h),
+				default_model = strings.clone(dm, h),
+			})
 		}
 	}
 }
@@ -353,6 +451,19 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 			json_write_str(&sb, id)
 		}
 		strings.write_byte(&sb, ']')
+		first = false
+	}
+	if len(g_agent_def_acp_defaults) > 0 {
+		if !first do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `"acp_defaults":{`)
+		for e, i in g_agent_def_acp_defaults {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, e.agent)
+			strings.write_string(&sb, `:{"default_model":`)
+			json_write_str(&sb, e.default_model)
+			strings.write_byte(&sb, '}')
+		}
+		strings.write_byte(&sb, '}')
 	}
 	strings.write_string(&sb, "}\n")
 	return strings.to_string(sb)
@@ -381,6 +492,7 @@ agent_defaults_reload :: proc() {
 		agent_def_clear_acp_off_unlocked()
 		agent_def_clear_models_off_unlocked()
 		agent_def_clear_favorites_unlocked()
+		agent_def_clear_acp_defaults_unlocked()
 		agent_defaults_load_unlocked()
 	}
 }
@@ -401,6 +513,7 @@ agent_defaults_reset_test :: proc() {
 		agent_def_clear_acp_off_unlocked()
 		agent_def_clear_models_off_unlocked()
 		agent_def_clear_favorites_unlocked()
+		agent_def_clear_acp_defaults_unlocked()
 		g_agent_def_loaded = true
 	}
 }
@@ -443,6 +556,56 @@ agent_defaults_set_model :: proc(p: Agent_Provider, model_id: string) {
 	if model_is_cli_default(m) do m = ""
 	if g_agent_def[p].default_model == m do return
 	agent_def_set_field(&g_agent_def[p].default_model, m)
+	agent_defaults_save_unlocked()
+}
+
+// Default model for one ACP agent (empty = the agent's own default). `agent_id` may be the base
+// ("acp:grok-build") or any model inside it.
+agent_defaults_acp_model :: proc(agent_id: string, allocator := context.temp_allocator) -> string {
+	base, _ := acp_model_split(strings.trim_space(agent_id))
+	if len(base) <= len(ACP_MODEL_PREFIX) || !strings.has_prefix(base, ACP_MODEL_PREFIX) do return ""
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	for e in g_agent_def_acp_defaults {
+		if e.agent == base do return len(e.default_model) > 0 ? strings.clone(e.default_model, allocator) : ""
+	}
+	return ""
+}
+
+agent_defaults_set_acp_model :: proc(agent_id, model_id: string) {
+	base, _ := acp_model_split(strings.trim_space(agent_id))
+	if len(base) <= len(ACP_MODEL_PREFIX) || !strings.has_prefix(base, ACP_MODEL_PREFIX) do return
+	m := strings.trim_space(model_id)
+	if len(m) > 0 && (m == base || model_is_cli_default(m)) do m = ""
+	if len(m) > 0 && !strings.has_prefix(m, fmt.aprintf("%s/", base, allocator = context.temp_allocator)) do return
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	h := runtime.heap_allocator()
+	found := -1
+	for e, i in g_agent_def_acp_defaults do if e.agent == base {found = i; break}
+	if len(m) == 0 {
+		if found < 0 do return
+		delete(g_agent_def_acp_defaults[found].agent, h)
+		delete(g_agent_def_acp_defaults[found].default_model, h)
+		ordered_remove(&g_agent_def_acp_defaults, found)
+		agent_defaults_save_unlocked()
+		return
+	}
+	if found >= 0 {
+		if g_agent_def_acp_defaults[found].default_model == m do return
+		agent_def_set_field(&g_agent_def_acp_defaults[found].default_model, m)
+	} else {
+		append(&g_agent_def_acp_defaults, Acp_Agent_Default{
+			agent         = strings.clone(base, h),
+			default_model = strings.clone(m, h),
+		})
+	}
 	agent_defaults_save_unlocked()
 }
 
@@ -1005,9 +1168,29 @@ agent_defaults_daemon_handle_op :: proc(op: string, obj: json.Object, allocator 
 		// Splice `"ev":"mcp_result",` right after `{`.
 		return strings.concatenate({`{"ev":"mcp_result",`, snap[1:]}, allocator)
 	}
-	// ACP agent enable/disable toggle
+	// ACP agent config: enable/disable toggle, default model and reasoning effort
 	if acp_id := strings.trim_space(json_obj_str(obj, "acp_agent", "")); len(acp_id) > 0 {
-		agent_defaults_set_acp_enabled(acp_id, json_obj_bool(obj, "enabled", true))
+		if _, has_en := obj["enabled"]; has_en do agent_defaults_set_acp_enabled(acp_id, json_obj_bool(obj, "enabled", true))
+		if _, has_m := obj["default_model"]; has_m {
+			dm := strings.trim_space(json_obj_str(obj, "default_model", ""))
+			if len(dm) == 0 || model_is_cli_default(dm) {
+				agent_defaults_set_acp_model(acp_id, "")
+			} else {
+				base, sub := acp_model_split(dm)
+				expect_base, _ := acp_model_split(acp_id)
+				if len(sub) == 0 || base != expect_base {
+					return fmt.aprintf(`{"ev":"mcp_result","ok":false,"error":"Model %s does not belong to %s"}`, dm, expect_base, allocator = allocator)
+				}
+				agent_defaults_set_acp_model(expect_base, dm)
+			}
+		}
+		if _, has_e := obj["effort"]; has_e {
+			e, ok_e := effort_parse_or_default(json_obj_str(obj, "effort", ""))
+			if !ok_e {
+				return strings.clone(`{"ev":"mcp_result","ok":false,"error":"Unknown effort level (use default, none, minimal, low, medium, high, xhigh, max, or ultra)"}`, allocator)
+			}
+			effort_select_acp(acp_id, e)
+		}
 		snap := agent_defaults_snapshot_json(context.temp_allocator)
 		return strings.concatenate({`{"ev":"mcp_result",`, snap[1:]}, allocator)
 	}

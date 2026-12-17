@@ -2,6 +2,7 @@ package diri
 
 import "core:fmt"
 import "core:strings"
+import "core:testing"
 
 // Settings › General › Agents: per-agent enable/disable toggle, live CLI diagnostics
 // (resolved binary path + version + Check), default model, reasoning effort, custom
@@ -17,9 +18,15 @@ Agent_Def_Menu :: enum u8 {
 }
 
 @(private = "file")
-AGENT_DEF_OPT_MAX :: 16
+AGENT_DEF_OPT_MAX :: 128
 @(private = "file")
 AGENT_DEF_ACP_MAX :: 24
+@(private = "file")
+ADUI_MENU_ROW_H :: 30.0
+@(private = "file")
+ADUI_MENU_PAD :: 6.0
+@(private = "file")
+ADUI_MENU_MAX_H :: 300.0
 
 @(private = "file")
 AGENT_DEF_PROVS := [3]Agent_Provider{.Claude, .Codex, .Antigravity}
@@ -36,6 +43,8 @@ Agent_Def_UI :: struct {
 	focus_slot:    int, // -1 = none, 0..8 = prov*3 + kind
 	menu:          Agent_Def_Menu,
 	menu_idx:      int,
+	menu_acp:      bool,
+	menu_scroll:   f32,
 	menu_r:        Rect,
 	opt_r:         [AGENT_DEF_OPT_MAX]Rect,
 	opt_ids:       [AGENT_DEF_OPT_MAX]string,
@@ -47,7 +56,9 @@ Agent_Def_UI :: struct {
 	effort_r:      [3]Rect,
 	field_r:       [3 * AGENT_DEF_FIELDS_PER]Rect,
 	field_tx:      [3 * AGENT_DEF_FIELDS_PER]f32,
-	acp_r:         [AGENT_DEF_ACP_MAX]Rect,
+	acp_r:         [AGENT_DEF_ACP_MAX]Rect, // enable switch
+	acp_model_r:   [AGENT_DEF_ACP_MAX]Rect,
+	acp_effort_r:  [AGENT_DEF_ACP_MAX]Rect,
 	acp_ids:       [AGENT_DEF_ACP_MAX]string,
 	acp_n:         int,
 }
@@ -68,6 +79,8 @@ agent_defaults_ui_sync :: proc() {
 	u := &g_adui
 	u.focus_slot = -1
 	u.menu = .None
+	u.menu_acp = false
+	u.menu_scroll = 0
 	for p, i in AGENT_DEF_PROVS {
 		adui_load_field(&u.fields[i * AGENT_DEF_FIELDS_PER + 0], agent_defaults_binary_path(p, context.temp_allocator))
 		adui_load_field(&u.fields[i * AGENT_DEF_FIELDS_PER + 1], agent_defaults_extra_args(p, context.temp_allocator))
@@ -136,6 +149,25 @@ adui_send_acp_toggle :: proc(app: ^App_State, acp_id: string, on: bool) {
 }
 
 @(private = "file")
+adui_send_acp_config :: proc(app: ^App_State, acp_id: string, send_model, send_effort: bool) {
+	if !app.client.connected do return
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"op":"agent_defaults_set","acp_agent":`)
+	json_write_str(&sb, acp_id)
+	if send_model {
+		strings.write_string(&sb, `,"default_model":`)
+		json_write_str(&sb, agent_defaults_acp_model(acp_id, context.temp_allocator))
+	}
+	if send_effort {
+		strings.write_string(&sb, `,"effort":`)
+		e := effort_selected_acp(acp_id)
+		json_write_str(&sb, e == .Default ? "default" : effort_wire(e))
+	}
+	strings.write_byte(&sb, '}')
+	_ = daemon_client_write_line(&app.client, strings.to_string(sb))
+}
+
+@(private = "file")
 adui_model_options :: proc(p: Agent_Provider, labels: ^[AGENT_DEF_OPT_MAX]string, ids: ^[AGENT_DEF_OPT_MAX]string) -> (n: int, cur: int) {
 	labels[0] = "CLI default"
 	ids[0] = ""
@@ -184,6 +216,85 @@ adui_effort_label :: proc(p: Agent_Provider) -> string {
 }
 
 @(private = "file")
+adui_acp_model_label :: proc(acp_id: string) -> string {
+	dm := agent_defaults_acp_model(acp_id, context.temp_allocator)
+	if len(dm) == 0 do return "Agent default"
+	_, want := acp_model_split(dm)
+	for m in acp_models_for(acp_id) {
+		if m.id == want {
+			name, _ := acp_model_name(m)
+			if len(name) > 0 do return name
+		}
+	}
+	if lbl := acp_model_label(dm); len(lbl) > 0 do return lbl
+	return want
+}
+
+@(private = "file")
+adui_acp_effort_label :: proc(acp_id: string) -> string {
+	e := effort_selected_acp(acp_id)
+	return e == .Default ? "Agent default" : effort_label(e)
+}
+
+@(private = "file")
+adui_acp_model_options :: proc(acp_id: string, labels: ^[AGENT_DEF_OPT_MAX]string, ids: ^[AGENT_DEF_OPT_MAX]string) -> (n: int, cur: int) {
+	labels[0] = "Agent default"
+	ids[0] = ""
+	n = 1
+	cur = 0
+	dm := agent_defaults_acp_model(acp_id, context.temp_allocator)
+	matched := len(dm) == 0
+	for m in acp_models_for(acp_id) {
+		if n >= AGENT_DEF_OPT_MAX do break
+		id := fmt.tprintf("%s/%s", acp_id, m.id)
+		name, _ := acp_model_name(m)
+		labels[n] = len(name) > 0 ? name : m.id
+		ids[n] = id
+		if !matched && dm == id {
+			cur = n
+			matched = true
+		}
+		n += 1
+	}
+	if !matched && n < AGENT_DEF_OPT_MAX {
+		lbl := acp_model_label(dm)
+		labels[n] = len(lbl) > 0 ? lbl : dm
+		ids[n] = dm
+		cur = n
+		n += 1
+	}
+	return
+}
+
+@(private = "file")
+adui_acp_model_option_id :: proc(acp_id: string, k: int, allocator := context.temp_allocator) -> string {
+	if k <= 0 do return ""
+	models := acp_models_for(acp_id)
+	if k <= len(models) do return fmt.aprintf("%s/%s", acp_id, models[k - 1].id, allocator = allocator)
+	dm := agent_defaults_acp_model(acp_id, allocator)
+	if len(dm) > 0 && k == len(models) + 1 do return dm
+	return ""
+}
+
+@(private = "file")
+adui_acp_effort_options :: proc(acp_id: string, labels: ^[AGENT_DEF_OPT_MAX]string, effs: ^[AGENT_DEF_OPT_MAX]Effort_Level) -> (n: int, cur: int) {
+	supported := acp_agent_supported_efforts(acp_id)
+	labels[0] = "Agent default"
+	effs[0] = .Default
+	n = 1
+	cur = 0
+	sel := effort_selected_acp(acp_id)
+	for e in Effort_Level {
+		if e == .Default || e not_in supported || n >= AGENT_DEF_OPT_MAX do continue
+		labels[n] = effort_label(e)
+		effs[n] = e
+		if sel == e do cur = n
+		n += 1
+	}
+	return
+}
+
+@(private = "file")
 adui_diag_text :: proc(d: Agent_Diag, p: Agent_Provider) -> (text: string, dot_col: Color, is_err: bool) {
 	switch d.state {
 	case .Checking:
@@ -214,9 +325,13 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 		u.toggle_r[i], u.check_r[i], u.model_r[i], u.effort_r[i] = {}, {}, {}, {}
 	}
 	for k in 0 ..< len(u.field_r) do u.field_r[k] = {}
+	for i in 0 ..< AGENT_DEF_ACP_MAX {
+		u.acp_r[i], u.acp_model_r[i], u.acp_effort_r[i] = {}, {}, {}
+	}
 	u.acp_n = 0
 	u.menu_r = {}
 	u.opt_n = 0
+	for k in 0 ..< AGENT_DEF_OPT_MAX do u.opt_r[k] = {}
 
 	live := is_top && rect_contains(vp, mx, my)
 	live_rows := live && u.menu == .None
@@ -324,7 +439,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 		cy += pitch
 	}
 
-	// Detected ACP agents: enable/disable toggles
+	// Detected ACP agents: enable/disable, default model and reasoning effort
 	acp_list := make([dynamic]Model_Spec, 0, 8, context.temp_allocator)
 	for m in model_catalog_slice() {
 		if m.provider == .Acp do append(&acp_list, m)
@@ -335,50 +450,116 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 		cy += 26
 		for m, idx in acp_list {
 			if u.acp_n >= AGENT_DEF_ACP_MAX do break
-			if idx > 0 do draw_rect(dl, Rect{px, cy - 6, pw, 1}, th.border)
+			ai := u.acp_n
+			if idx > 0 {
+				cy += 10
+				draw_rect(dl, Rect{px, cy, pw, 1}, th.border)
+				cy += 14
+			}
 			on := agent_defaults_acp_enabled(m.id)
-			draw_text_ellipsized(dl, m.label, px, Rect{px, cy, pw - 50, 30}, pw - 50, 13.0, on ? th.text : th.text_muted, .Regular)
-			sw_r := Rect{px + pw - 34.0, cy + 5.0, 34.0, 20.0}
+			if m.logo_id >= 0 do draw_agent_logo(dl, m.logo_id, px + 7, cy + 11, 13.5, agent_logo_tint(m.logo_id, th))
+			draw_text_ellipsized(dl, m.label, px + 23, Rect{px + 23, cy, pw - 70, 22}, pw - 70, 13.5, on ? th.text : th.text_muted, .Medium)
+			sw_r := Rect{px + pw - 34.0, cy + 1.0, 34.0, 20.0}
 			draw_settings_switch(dl, sw_r, on, live_rows && rect_contains(sw_r, mx, my), th)
-			u.acp_r[u.acp_n] = sw_r
-			u.acp_ids[u.acp_n] = m.id
+			u.acp_r[ai] = sw_r
+			u.acp_ids[ai] = m.id
 			u.acp_n += 1
-			cy += 38
+			cy += 24
+			if !on {
+				draw_text_ellipsized(dl, "Hidden from the model picker", px, Rect{px, cy, pw, 20}, pw, 12.0, th.text_muted, .Regular)
+				cy += 24
+				continue
+			}
+
+			// Default model
+			mr := Rect{ctl_x, cy, ctl_w, row_h}
+			u.acp_model_r[ai] = mr
+			draw_text_ellipsized(dl, "Default model", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.0, th.text, .Regular)
+			m_open := u.menu == .Model && u.menu_acp && u.menu_idx == ai
+			draw_ff_select_trigger(dl, mr, adui_acp_model_label(m.id), m_open, live_rows && rect_contains(mr, mx, my), false, th)
+			cy += pitch
+
+			// Reasoning effort
+			draw_rect(dl, Rect{px, cy - SETTINGS_GENERAL_GAP, pw, 1}, th.border)
+			er := Rect{ctl_x, cy, ctl_w, row_h}
+			u.acp_effort_r[ai] = er
+			draw_text_ellipsized(dl, "Reasoning effort", px, Rect{px, cy, ctl_x - px - 12, row_h}, ctl_x - px - 12, 13.0, th.text, .Regular)
+			e_open := u.menu == .Effort && u.menu_acp && u.menu_idx == ai
+			draw_ff_select_trigger(dl, er, adui_acp_effort_label(m.id), e_open, live_rows && rect_contains(er, mx, my), false, th)
+			cy += pitch + 8
 		}
 	}
 
 	if out_ime != nil && ime != {} do out_ime^ = ime
 
-	// Open dropdown menu
-	if u.menu != .None && u.menu_idx >= 0 && u.menu_idx < len(AGENT_DEF_PROVS) {
-		p := AGENT_DEF_PROVS[u.menu_idx]
+	// Open dropdown menu (scrollable when the list is tall, e.g. Grok/OpenCode)
+	if u.menu != .None {
 		labels: [AGENT_DEF_OPT_MAX]string
 		n, cur: int
 		anchor: Rect
-		if u.menu == .Model {
-			n, cur = adui_model_options(p, &labels, &u.opt_ids)
-			anchor = u.model_r[u.menu_idx]
+		if u.menu_acp {
+			if u.menu_idx >= 0 && u.menu_idx < u.acp_n {
+				acp_id := u.acp_ids[u.menu_idx]
+				if u.menu == .Model {
+					n, cur = adui_acp_model_options(acp_id, &labels, &u.opt_ids)
+					anchor = u.acp_model_r[u.menu_idx]
+				} else {
+					n, cur = adui_acp_effort_options(acp_id, &labels, &u.opt_eff)
+					anchor = u.acp_effort_r[u.menu_idx]
+				}
+			}
+		} else if u.menu_idx >= 0 && u.menu_idx < len(AGENT_DEF_PROVS) {
+			p := AGENT_DEF_PROVS[u.menu_idx]
+			if u.menu == .Model {
+				n, cur = adui_model_options(p, &labels, &u.opt_ids)
+				anchor = u.model_r[u.menu_idx]
+			} else {
+				n, cur = adui_effort_options(p, &labels, &u.opt_eff)
+				anchor = u.effort_r[u.menu_idx]
+			}
+		}
+		if n > 0 && anchor.w > 0 {
+			list_h := min(f32(n) * ADUI_MENU_ROW_H, ADUI_MENU_MAX_H)
+			h := list_h + ADUI_MENU_PAD * 2
+			my_y := anchor.y + anchor.h + 4
+			if my_y + h > vp.y + vp.h && anchor.y - 4 - h >= vp.y do my_y = anchor.y - 4 - h
+			my_y = clamp(my_y, vp.y, max(vp.y, vp.y + vp.h - h))
+			u.menu_r = Rect{anchor.x, my_y, anchor.w, h}
+			max_scroll := max(0, f32(n) * ADUI_MENU_ROW_H - list_h)
+			u.menu_scroll = clamp(u.menu_scroll, 0, max_scroll)
+			draw_surface(dl, u.menu_r, 4, 12.0, th, 2)
+			old_clip := clip_push(dl, u.menu_r)
+			for k in 0 ..< n {
+				iy := u.menu_r.y + ADUI_MENU_PAD + f32(k) * ADUI_MENU_ROW_H - u.menu_scroll
+				if iy + 28 < u.menu_r.y || iy > u.menu_r.y + u.menu_r.h do continue
+				ir := Rect{u.menu_r.x + 6, iy, u.menu_r.w - 12, 28}
+				h_on := live && rect_contains(ir, mx, my) && rect_contains(u.menu_r, mx, my)
+				if h_on do draw_rect(dl, ir, th.hover_fill, 8.0)
+				draw_text_ellipsized(dl, labels[k], ir.x + 10, ir, max(0, ir.w - 34), 12.5, (h_on || k == cur) ? th.text : th.text_secondary, .Regular)
+				if k == cur do draw_text_right(dl, "✓", ir, 10, 12.0, th.text_secondary, .Regular)
+				u.opt_r[k] = ir
+			}
+			dl.clip = old_clip
+			u.opt_n = n
 		} else {
-			n, cur = adui_effort_options(p, &labels, &u.opt_eff)
-			anchor = u.effort_r[u.menu_idx]
+			u.menu_r = {}
+			u.opt_n = 0
 		}
-		h := f32(n) * 30 + 12
-		my_y := anchor.y + anchor.h + 4
-		if my_y + h > vp.y + vp.h && anchor.y - 4 - h >= vp.y do my_y = anchor.y - 4 - h
-		u.menu_r = Rect{anchor.x, my_y, anchor.w, h}
-		draw_surface(dl, u.menu_r, 4, 12.0, th, 2)
-		for k in 0 ..< n {
-			ir := Rect{u.menu_r.x + 6, u.menu_r.y + 6 + f32(k) * 30, u.menu_r.w - 12, 28}
-			h_on := live && rect_contains(ir, mx, my)
-			if h_on do draw_rect(dl, ir, th.hover_fill, 8.0)
-			draw_text_ellipsized(dl, labels[k], ir.x + 10, ir, max(0, ir.w - 34), 12.5, (h_on || k == cur) ? th.text : th.text_secondary, .Regular)
-			if k == cur do draw_text_right(dl, "✓", ir, 10, 12.0, th.text_secondary, .Regular)
-			u.opt_r[k] = ir
-		}
-		u.opt_n = n
 	}
 
 	return cy
+}
+
+// Scrolls an open Default model / Reasoning effort menu; true consumes the wheel.
+agent_defaults_settings_scroll :: proc(x, y, dy: f32) -> bool {
+	u := &g_adui
+	if u.menu == .None do return false
+	if u.menu_r.w > 0 && rect_contains(u.menu_r, x, y) {
+		list_h := u.menu_r.h - ADUI_MENU_PAD * 2
+		max_scroll := max(0, f32(u.opt_n) * ADUI_MENU_ROW_H - list_h)
+		u.menu_scroll = clamp(u.menu_scroll - dy, 0, max_scroll)
+	}
+	return true
 }
 
 @(private = "file")
@@ -403,20 +584,39 @@ adui_commit_field :: proc(app: ^App_State, slot: int, after: string) {
 agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 	u := &g_adui
 	if u.menu != .None {
-		p := AGENT_DEF_PROVS[u.menu_idx]
-		for k in 0 ..< u.opt_n {
-			if rect_contains(u.opt_r[k], x, y) {
-				if u.menu == .Model {
-					agent_defaults_set_model(p, u.opt_ids[k])
-					adui_send_daemon(app, p, send_model = true)
-				} else {
-					effort_select(p, u.opt_eff[k])
-					adui_send_daemon(app, p, send_effort = true)
+		if u.menu_acp {
+			if u.menu_idx >= 0 && u.menu_idx < u.acp_n {
+				acp_id := u.acp_ids[u.menu_idx]
+				for k in 0 ..< u.opt_n {
+					if !rect_contains(u.menu_r, x, y) || !rect_contains(u.opt_r[k], x, y) do continue
+					if u.menu == .Model {
+						agent_defaults_set_acp_model(acp_id, adui_acp_model_option_id(acp_id, k))
+						adui_send_acp_config(app, acp_id, send_model = true, send_effort = false)
+					} else {
+						effort_select_acp(acp_id, u.opt_eff[k])
+						adui_send_acp_config(app, acp_id, send_model = false, send_effort = true)
+					}
+					break
 				}
-				break
+			}
+		} else if u.menu_idx >= 0 && u.menu_idx < len(AGENT_DEF_PROVS) {
+			p := AGENT_DEF_PROVS[u.menu_idx]
+			for k in 0 ..< u.opt_n {
+				if rect_contains(u.menu_r, x, y) && rect_contains(u.opt_r[k], x, y) {
+					if u.menu == .Model {
+						agent_defaults_set_model(p, u.opt_ids[k])
+						adui_send_daemon(app, p, send_model = true)
+					} else {
+						effort_select(p, u.opt_eff[k])
+						adui_send_daemon(app, p, send_effort = true)
+					}
+					break
+				}
 			}
 		}
 		u.menu = .None
+		u.menu_acp = false
+		u.menu_scroll = 0
 		return true
 	}
 
@@ -438,12 +638,16 @@ agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			u.focus_slot = -1
 			u.menu = .Model
 			u.menu_idx = i
+			u.menu_acp = false
+			u.menu_scroll = 0
 			return true
 		}
 		if hit(u.effort_r[i], x, y) {
 			u.focus_slot = -1
 			u.menu = .Effort
 			u.menu_idx = i
+			u.menu_acp = false
+			u.menu_scroll = 0
 			return true
 		}
 		for fk in 0 ..< AGENT_DEF_FIELDS_PER {
@@ -464,6 +668,22 @@ agent_defaults_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 			adui_send_acp_toggle(app, u.acp_ids[k], next_on)
 			return true
 		}
+		if hit(u.acp_model_r[k], x, y) {
+			u.focus_slot = -1
+			u.menu = .Model
+			u.menu_idx = k
+			u.menu_acp = true
+			u.menu_scroll = 0
+			return true
+		}
+		if hit(u.acp_effort_r[k], x, y) {
+			u.focus_slot = -1
+			u.menu = .Effort
+			u.menu_idx = k
+			u.menu_acp = true
+			u.menu_scroll = 0
+			return true
+		}
 	}
 	u.focus_slot = -1
 	return false
@@ -479,6 +699,8 @@ agent_defaults_settings_escape :: proc(app: ^App_State) -> bool {
 	u := &g_adui
 	if u.menu != .None {
 		u.menu = .None
+		u.menu_acp = false
+		u.menu_scroll = 0
 		return true
 	}
 	if u.focus_slot >= 0 {
@@ -531,4 +753,50 @@ agent_defaults_settings_text :: proc(app: ^App_State, ev: Event) -> bool {
 		return true
 	}
 	return false
+}
+
+@(test)
+test_agent_defaults_acp_controls_helpers :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	agent_defaults_reset_test()
+	defer agent_defaults_reset_test()
+	acp_models_keep("ui-acp-test", {
+		{id = "muse-wonder-1.0", name = "muse-wonder-1.0", efforts = {.Low, .High}},
+		{id = "grok-4.7", name = "grok-4.7", efforts = {.Medium, .High}},
+	})
+	agent := "acp:ui-acp-test"
+	agent_defaults_set_acp_model(agent, "acp:ui-acp-test/grok-4.7")
+	testing.expect_value(t, adui_acp_model_label(agent), "Grok 4.7")
+	labels: [AGENT_DEF_OPT_MAX]string
+	ids: [AGENT_DEF_OPT_MAX]string
+	effs: [AGENT_DEF_OPT_MAX]Effort_Level
+	n, cur := adui_acp_model_options(agent, &labels, &ids)
+	testing.expect(t, n == 3 && labels[0] == "Agent default" && labels[1] == "Muse Wonder 1.0" && labels[2] == "Grok 4.7")
+	testing.expect_value(t, cur, 2)
+	testing.expect_value(t, adui_acp_model_option_id(agent, 1), "acp:ui-acp-test/muse-wonder-1.0")
+	testing.expect_value(t, adui_acp_model_option_id(agent, 2), "acp:ui-acp-test/grok-4.7")
+
+	prev_eff := effort_selected(.Acp)
+	defer {
+		effort_select_acp(agent, .Default)
+		effort_select(.Acp, prev_eff)
+	}
+	effort_select_acp(agent, .High)
+	testing.expect_value(t, adui_acp_effort_label(agent), "High")
+	en, ecur := adui_acp_effort_options(agent, &labels, &effs)
+	testing.expect(t, en == 4 && labels[0] == "Agent default" && effs[1] == .Low && effs[2] == .Medium && effs[3] == .High)
+	testing.expect_value(t, ecur, 3)
+	// Turning on the ACP model default row option clears it cleanly.
+	agent_defaults_set_acp_model(agent, adui_acp_model_option_id(agent, 0))
+	testing.expect_value(t, agent_defaults_acp_model(agent), "")
+	testing.expect_value(t, adui_acp_model_label(agent), "Agent default")
+}
+
+// Test hooks: the controls the last frame laid out.
+agent_defaults_ui_acp_controls_test :: proc() -> (n: int, ids: []string, model_rs, effort_rs: []Rect) {
+	return g_adui.acp_n, g_adui.acp_ids[:g_adui.acp_n], g_adui.acp_model_r[:g_adui.acp_n], g_adui.acp_effort_r[:g_adui.acp_n]
+}
+
+agent_defaults_ui_menu_test :: proc() -> (menu_r: Rect, opt_rs: []Rect, n: int) {
+	return g_adui.menu_r, g_adui.opt_r[:g_adui.opt_n], g_adui.opt_n
 }

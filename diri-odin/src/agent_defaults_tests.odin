@@ -494,3 +494,173 @@ test_agent_defaults_favorites_encode_decode :: proc(t: ^testing.T) {
 	testing.expect(t, !agent_defaults_model_favorite("claude-opus-5-5"))
 	testing.expect(t, !strings.contains(agent_defaults_encode_test(), "claude-opus-5-5"))
 }
+
+@(test)
+test_agent_defaults_acp_model_and_effort :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	agent_defaults_reset_test()
+	defer agent_defaults_reset_test()
+	acp_models_keep("def-test-agent", {
+		{id = "def-model", name = "def-model", efforts = {.Low, .High}},
+	})
+	agent := "acp:def-test-agent"
+	full := "acp:def-test-agent/def-model"
+	prev_eff := effort_selected(.Acp)
+	defer {
+		effort_select_acp(agent, .Default)
+		effort_select(.Acp, prev_eff)
+	}
+
+	// Validation: only models inside this agent can be its default.
+	agent_defaults_set_acp_model(agent, "acp:other-agent/model")
+	testing.expect_value(t, agent_defaults_acp_model(agent), "")
+	agent_defaults_set_acp_model(agent, full)
+	testing.expect_value(t, agent_defaults_acp_model(agent), full)
+	testing.expect_value(t, model_default_row_tag(agent), "Def Model")
+
+	// Bare "acp:<agent>" (the Default row) resolves through Settings default model.
+	unset := Model_Spec{id = agent, provider = .Acp}
+	testing.expect_value(t, model_resolve_for_launch(unset).id, full)
+	res := model_resolve_for_launch(Model_Spec{id = agent, provider = .Acp, effort = .High})
+	testing.expect(t, res.id == full && res.effort == .High, "configured ACP default keeps its effort")
+
+	// Per-agent reasoning effort stays with the ACP model and clamps to its levels.
+	effort_select_acp(agent, .High)
+	spec := model_spec_by_id(full)
+	testing.expect_value(t, effort_for_spec(spec), Effort_Level.High)
+	effort_select_acp(agent, .Max)
+	testing.expect_value(t, effort_for_spec(spec), Effort_Level.Default)
+	effort_select_acp(agent, .Default)
+	testing.expect_value(t, effort_for_spec(spec), Effort_Level.Default)
+
+	// JSON round-trip keeps the ACP default model.
+	text := agent_defaults_encode_test()
+	testing.expect(t, strings.contains(text, `"acp_defaults":{"acp:def-test-agent":{"default_model":"acp:def-test-agent/def-model"}}`), text)
+	agent_defaults_reset_test()
+	testing.expect_value(t, agent_defaults_acp_model(agent), "")
+	agent_defaults_decode_test(text)
+	testing.expect_value(t, agent_defaults_acp_model(agent), full)
+
+	// Clearing returns to the agent's own default.
+	agent_defaults_set_acp_model(agent, "")
+	testing.expect_value(t, agent_defaults_acp_model(agent), "")
+	testing.expect_value(t, model_resolve_for_launch(unset).id, agent)
+}
+
+// Headless Metal check that Settings > Agents gives ACP agents their own Default model and
+// Reasoning effort controls, and that clicking them stores the per-agent choices.
+@(test)
+test_agent_defaults_acp_settings_ui :: proc(t: ^testing.T) {
+	sync.mutex_lock(&g_dterm_test_mu)
+	defer sync.mutex_unlock(&g_dterm_test_mu)
+	defer free_all(context.temp_allocator)
+	context.allocator = runtime.default_allocator()
+	saved := test_home_save()
+	defer test_home_restore(saved)
+	agent_defaults_reset_test()
+	defer agent_defaults_reset_test()
+
+	home := fmt.aprintf("%s/../build/test-homes/agent-defaults-acp-%d", #directory, os.get_pid())
+	wl_remove_tree(home)
+	_ = os.make_directory_all(fmt.tprintf("%s/.diri-odin", home))
+	_ = os.make_directory_all(fmt.tprintf("%s/bin", home))
+	defer {wl_remove_tree(home); delete(home)}
+	for b in ([?]string{"opencode", "grok", "muse", "mcode"}) {
+		p := fmt.tprintf("%s/bin/%s", home, b)
+		_ = os.write_entire_file(p, "#!/bin/sh\n")
+		_ = os.chmod(p, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
+	}
+	os.set_env("HOME", home)
+	diri_os_wake_owner_only(true)
+	bin := fmt.aprintf("%s/bin", home)
+	defer delete(bin)
+	acp_test_lock_dirs(bin)
+	defer acp_test_unlock_dirs()
+	acp_models_keep("grok-build", {
+		{id = "grok-4.7", name = "grok-4.7"},
+		{id = "grok-4.6", name = "grok-4.6"},
+	})
+	acp_models_keep("muse", {
+		{id = "muse-wonder-1.0", name = "muse-wonder-1.0", efforts = {.Low, .High}},
+		{id = "muse-ember-1.1", name = "muse-ember-1.1", efforts = {.Low, .High}},
+	})
+	acp_models_keep("minimax", {
+		{id = "minimax/MiniMax-M3.1-Flash", name = "M3.1-Flash", efforts = {.Low, .High}},
+	})
+	acp_models_keep("opencode", {
+		{id = "opencode/gpt-5.4", name = "opencode/GPT-5.4", efforts = {.Low, .High}},
+	})
+	prev_eff := effort_selected(.Acp)
+	defer {
+		effort_select_acp("acp:muse", .Default)
+		effort_select(.Acp, prev_eff)
+		g_app.beh.overlay_count = 0
+		g_app.dark_mode = true
+	}
+	png, has_png := os.lookup_env("DIRI_PICKER_PNG", context.allocator)
+	g_sc.png = has_png ? png : ""
+	defer if has_png do delete(png)
+	defer {
+		g_acp_search_dirs_override = {"/nonexistent"}
+		_ = models_reload_acp()
+		diri_os_wake_owner_only(false)
+		store_state_destroy(&g_app.client.state)
+		g_app.client.state = {}
+		g_app.client.has_state = false
+		g_app.beh.overlay_count = 0
+	}
+	if !testing.expect(t, diri_os_headless_init(2.0, 1.0), "Metal headless") do return
+	g_sc.quads = diri_os_headless_quad_buf(&g_sc.qcap)
+	if !sc_reset(t, home) do return
+	_ = models_reload_acp()
+	testing.expect(t, model_index_by_id("acp:grok-build") >= 0 && model_index_by_id("acp:muse") >= 0 && model_index_by_id("acp:minimax") >= 0 && model_index_by_id("acp:opencode") >= 0, "ACP agents detected")
+
+	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
+	g_app.settings_tab = .General
+	settings_open_sub(&g_app, .Agents)
+	sc_settle()
+	// Scroll to the ACP agents at the bottom for the frame shot.
+	g_app.settings_scroll.offset = 1e6
+	sc_settle()
+	sc_shot("20-settings-agents-acp")
+
+	n, ids, model_rs, effort_rs := agent_defaults_ui_acp_controls_test()
+	testing.expect_value(t, n, 4)
+	find := proc(ids: []string, want: string) -> int {
+		for id, i in ids do if id == want do return i
+		return -1
+	}
+	gi := find(ids, "acp:grok-build")
+	mi := find(ids, "acp:muse")
+	if !testing.expect(t, gi >= 0 && mi >= 0, "Grok and Muse controls are laid out") do return
+	for i in 0 ..< n {
+		testing.expect(t, model_rs[i].w > 0 && effort_rs[i].w > 0, "each ACP agent has default model and effort controls")
+	}
+	// Open Grok's Default model list: normalized labels + agent default, and picking one sticks.
+	mr := model_rs[gi]
+	testing.expect(t, agent_defaults_settings_click(&g_app, mr.x + mr.w * 0.5, mr.y + mr.h * 0.5), "click opens the ACP model menu")
+	sc_settle()
+	_, opts, on := agent_defaults_ui_menu_test()
+	if !testing.expect(t, on == 3, "Agent default, Grok 4.7, Grok 4.6") do return
+	testing.expect(t, for_opts_have(opts, on), "menu options laid out")
+	testing.expect(t, agent_defaults_settings_click(&g_app, opts[1].x + 10, opts[1].y + 10), "pick Grok 4.7")
+	testing.expect_value(t, agent_defaults_acp_model("acp:grok-build"), "acp:grok-build/grok-4.7")
+
+	// Muse's Reasoning effort list is present and stores a per-agent level.
+	er := effort_rs[mi]
+	testing.expect(t, agent_defaults_settings_click(&g_app, er.x + er.w * 0.5, er.y + er.h * 0.5), "click opens the ACP effort menu")
+	sc_settle()
+	_, eopts, en := agent_defaults_ui_menu_test()
+	if !testing.expect(t, en == 3, "Agent default, Low, High") do return
+	testing.expect(t, agent_defaults_settings_click(&g_app, eopts[2].x + 10, eopts[2].y + 10), "pick High effort")
+	testing.expect_value(t, effort_selected_acp("acp:muse"), Effort_Level.High)
+
+	for g_app.beh.overlay_count > 0 do behavior_dismiss_top(&g_app.beh)
+}
+
+@(private = "file")
+for_opts_have :: proc(opts: []Rect, n: int) -> bool {
+	if len(opts) < n do return false
+	for i in 0 ..< n do if opts[i].w <= 0 || opts[i].h <= 0 do return false
+	return true
+}

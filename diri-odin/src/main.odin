@@ -5021,6 +5021,9 @@ app_frame :: proc "c" (
 				_ = events_view_handle_scroll(&g_app.events_view, ev.x, ev.y, ev.dy, ev.phase)
 				continue
 			}
+			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && g_app.settings_tab == .General && agent_defaults_settings_scroll(ev.x, ev.y, ev.dy) {
+				continue
+			}
 			if top, has_top := behavior_top_overlay(&g_app.beh); has_top && top.id == ID_SETTINGS_DIALOG && notify_settings_scroll(&g_app, ev.x, ev.y, ev.dy) {
 				continue
 			}
