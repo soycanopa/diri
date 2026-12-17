@@ -1314,6 +1314,7 @@ agent_brand_color :: proc(logo_id: i32, th: ^Theme, muted: bool = false) -> Colo
 	case 5: return th.status_active   // Aider
 	case 6: return rgba_hex(0xF59E0B) // Amp amber
 	case 15: return th.text           // Grok monochrome
+	case 16: return rgba_hex(0x0278F1) // Muse Code blue
 	}
 	return th.text_secondary
 }

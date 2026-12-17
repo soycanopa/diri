@@ -4,6 +4,7 @@ import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strings"
+import "core:sync"
 
 // ── Accounts: several logins per agent, switched for every session ──────────
 // Same model as Diri 1.0 (diri/ACCOUNTS.md, PR #394): one shared conversation home per agent
@@ -32,6 +33,8 @@ Account_Provider :: enum {
 	Codex,
 	Antigravity,
 	Grok,
+	OpenCode,
+	Muse,
 }
 
 account_provider_name :: proc(p: Account_Provider) -> string {
@@ -40,6 +43,8 @@ account_provider_name :: proc(p: Account_Provider) -> string {
 	case .Codex:  return "codex"
 	case .Antigravity: return "gemini" // stable key for accounts.json and login slots
 	case .Grok:   return "grok"
+	case .OpenCode: return "opencode"
+	case .Muse:   return "muse"
 	}
 	return "claude"
 }
@@ -50,6 +55,8 @@ account_provider_from :: proc(s: string) -> (Account_Provider, bool) {
 	case "codex":  return .Codex, true
 	case "gemini": return .Antigravity, true
 	case "grok":   return .Grok, true
+	case "opencode": return .OpenCode, true
+	case "muse":   return .Muse, true
 	}
 	return .Claude, false
 }
@@ -73,6 +80,17 @@ account_provider_to_agent :: proc(p: Account_Provider) -> (Agent_Provider, bool)
 	case .Antigravity: return .Antigravity, true
 	}
 	return .Acp, false
+}
+
+// Which account group an ACP agent's model ID uses. Only agents with Diri-managed logins.
+account_provider_for_model_id :: proc(model_id: string) -> (Account_Provider, bool) {
+	base, _ := acp_model_split(model_id)
+	switch base {
+	case "acp:grok-build": return .Grok, true
+	case "acp:opencode":   return .OpenCode, true
+	case "acp:muse":       return .Muse, true
+	}
+	return .Claude, false
 }
 
 Account :: struct {
@@ -178,6 +196,85 @@ accounts_gemini_store_slot_token :: proc(s: ^Accounts_Store, a: ^Account, data: 
 	return ok
 }
 
+// Writes a file below an account slot (0600), creating parent folders.
+accounts_write_slot_file :: proc(dir, rel: string, data: []u8) -> bool {
+	full := fmt.tprintf("%s/%s", dir, rel)
+	if i := strings.last_index_byte(full, '/'); i > 0 do acc_mkdirs(full[:i])
+	return acc_write_private(full, data)
+}
+
+accounts_write_slot_text :: proc(dir, rel, text: string) -> bool {
+	return accounts_write_slot_file(dir, rel, transmute([]u8)text)
+}
+
+// Links the shared, non-secret entries of a CLI's config folder into an account slot,
+// skipping files that hold a login.
+@(private = "file")
+acc_link_shared_entries :: proc(slot, main: string, skip: []string, ensure_dirs: []string) {
+	acc_mkdirs(slot)
+	acc_mkdirs(main)
+	for d in ensure_dirs do acc_mkdirs(fmt.tprintf("%s/%s", main, d))
+	entries, err := os.read_all_directory_by_path(main, context.temp_allocator)
+	if err != nil do return
+	for e in entries {
+		skip_it := false
+		for s in skip {
+			if e.name == s || strings.has_suffix(e.name, ".lock") {
+				skip_it = true
+				break
+			}
+		}
+		if skip_it do continue
+		dst := fmt.tprintf("%s/%s", slot, e.name)
+		if _, lerr := os.lstat(dst, context.temp_allocator); lerr == nil do continue
+		_ = os.symlink(e.fullpath, dst)
+	}
+}
+
+// Claude: CLAUDE_CONFIG_DIR is the slot; its projects/settings/history stay shared.
+accounts_prepare_claude_slot :: proc(s: ^Accounts_Store, a: ^Account) {
+	if a == nil || a.provider != .Claude || len(a.store) > 0 do return
+	slot := accounts_own_slot_dir(s, a)
+	main := fmt.tprintf("%s/.claude", accounts_home(s))
+	acc_link_shared_entries(slot, main, {".credentials.json", ".claude.json"}, {"projects", "todos", "shell-snapshots"})
+}
+
+// Codex: CODEX_HOME is the slot; auth.json stays in the slot while sessions/config are shared.
+accounts_prepare_codex_slot :: proc(s: ^Accounts_Store, a: ^Account) {
+	if a == nil || a.provider != .Codex || len(a.store) > 0 do return
+	slot := accounts_own_slot_dir(s, a)
+	main := fmt.tprintf("%s/.codex", accounts_home(s))
+	acc_link_shared_entries(slot, main, {"auth.json", "auth.json.lock"}, {"sessions", "log"})
+}
+
+// OpenCode: XDG_DATA_HOME is <slot>/data; its per-account DB lives in opencode/, while
+// snapshots/shell logs stay shared with the main data folder.
+accounts_prepare_opencode_slot :: proc(s: ^Accounts_Store, a: ^Account) {
+	if a == nil || a.provider != .OpenCode || len(a.store) > 0 do return
+	slot := accounts_own_slot_dir(s, a)
+	main := fmt.tprintf("%s/.local/share/opencode", accounts_home(s))
+	acc_link_shared_entries(fmt.tprintf("%s/data/opencode", slot), main, {"opencode.db", "opencode.db-wal", "opencode.db-shm", "auth.json"}, {"log", "shell", "snapshot", "tool-output", "repos"})
+}
+
+// Muse Code: XDG_CONFIG_HOME is <slot>/config; auth.json is per account, settings shared.
+accounts_prepare_muse_slot :: proc(s: ^Accounts_Store, a: ^Account) {
+	if a == nil || a.provider != .Muse || len(a.store) > 0 do return
+	slot := accounts_own_slot_dir(s, a)
+	main := fmt.tprintf("%s/.config/muse", accounts_home(s))
+	acc_link_shared_entries(fmt.tprintf("%s/config/muse", slot), main, {"auth.json"}, {})
+}
+
+accounts_prepare_slot :: proc(s: ^Accounts_Store, a: ^Account) {
+	if a == nil do return
+	#partial switch a.provider {
+	case .Claude: accounts_prepare_claude_slot(s, a)
+	case .Codex: accounts_prepare_codex_slot(s, a)
+	case .Antigravity: accounts_prepare_antigravity_slot(s, a)
+	case .OpenCode: accounts_prepare_opencode_slot(s, a)
+	case .Muse: accounts_prepare_muse_slot(s, a)
+	}
+}
+
 // New blank account in its own slot, without importing or copying any CLI login.
 accounts_new_slot :: proc(s: ^Accounts_Store, p: Account_Provider) -> ^Account {
 	n := accounts_count(s, p) + 1
@@ -190,7 +287,7 @@ accounts_new_slot :: proc(s: ^Accounts_Store, p: Account_Provider) -> ^Account {
 	}
 	a := acc_new(s, p, label)
 	acc_mkdirs(accounts_slot_dir(s, a))
-	if p == .Antigravity do accounts_prepare_antigravity_slot(s, a)
+	accounts_prepare_slot(s, a)
 	return a
 }
 
@@ -265,7 +362,14 @@ accounts_codex_identity :: proc(data: []u8) -> (account_id, email: string) {
 	if len(parts) >= 2 {
 		pv, perr := json.parse(acc_b64url(parts[1]), allocator = context.temp_allocator)
 		if perr == .None {
-			if po, is_o := pv.(json.Object); is_o do email = json_obj_str(po, "email", "")
+			if po, is_o := pv.(json.Object); is_o {
+				email = json_obj_str(po, "email", "")
+				if len(email) == 0 {
+					if pr, has_pr := po["https://api.openai.com/profile"]; has_pr {
+						if pro, is_pro := pr.(json.Object); is_pro do email = json_obj_str(pro, "email", "")
+					}
+				}
+			}
 		}
 	}
 	return
@@ -308,6 +412,67 @@ accounts_gemini_slot_token :: proc(s: ^Accounts_Store, a: ^Account) -> ([]u8, bo
 		return data, true
 	}
 	return nil, false
+}
+
+// Claude's file-based login in a slot: `.credentials.json` with `claudeAiOauth.accessToken`.
+accounts_claude_slot_email :: proc(s: ^Accounts_Store, a: ^Account) -> (email: string, signed_in: bool) {
+	dir := accounts_slot_dir(s, a)
+	email, signed_in = accounts_claude_email(fmt.tprintf("%s/.claude.json", dir))
+	if data, ok := acc_read_regular(fmt.tprintf("%s/.credentials.json", dir)); ok {
+		val, err := json.parse(data, allocator = context.temp_allocator)
+		if err == .None {
+			if root, is_o := val.(json.Object); is_o {
+				if oa, has := root["claudeAiOauth"]; has {
+					if oo, is_oo := oa.(json.Object); is_oo && len(json_obj_str(oo, "accessToken", "")) > 0 {
+						signed_in = true
+						if len(email) == 0 {
+							if lv, has_l := oo["loginEmail"]; has_l {
+								if ls, is_s := lv.(json.String); is_s do email = string(ls)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+	return
+}
+
+// OpenCode's account slot: `<slot>/data/opencode` is XDG_DATA_HOME's opencode folder.
+accounts_opencode_slot_identity :: proc(s: ^Accounts_Store, a: ^Account) -> (email: string, has: bool) {
+	dir := accounts_slot_dir(s, a)
+	if _, ok := acc_read_regular(fmt.tprintf("%s/profile.json", dir)); ok {
+		data, _ := acc_read_regular(fmt.tprintf("%s/profile.json", dir))
+		val, err := json.parse(data, allocator = context.temp_allocator)
+		if err == .None {
+			if o, is_o := val.(json.Object); is_o do email = strings.clone(json_obj_str(o, "email", ""))
+		}
+	}
+	if fi, err := os.stat(fmt.tprintf("%s/data/opencode/opencode.db", dir), context.temp_allocator); err == nil && fi.type == .Regular do has = true
+	if _, ok := acc_read_regular(fmt.tprintf("%s/data/opencode/auth.json", dir)); ok do has = true
+	return
+}
+
+// Muse Code's account slot: `<slot>/config/muse/auth.json` with providers.meta.access_token.
+accounts_muse_slot_identity :: proc(s: ^Accounts_Store, a: ^Account) -> (email: string, has: bool) {
+	dir := accounts_slot_dir(s, a)
+	data, ok := acc_read_regular(fmt.tprintf("%s/config/muse/auth.json", dir))
+	if !ok do return
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := val.(json.Object)
+	if !is_o do return
+	if pv, has_p := root["providers"]; has_p {
+		if po, is_po := pv.(json.Object); is_po {
+			if mv, has_m := po["meta"]; has_m {
+				if mo, is_mo := mv.(json.Object); is_mo {
+					has = len(json_obj_str(mo, "access_token", "")) > 0
+					email = strings.clone(json_obj_str(mo, "user_email", ""))
+				}
+			}
+		}
+	}
+	return
 }
 
 // Grok auth.json: `{scope: {key, auth_mode, user_id, email, ...}}` (or one credential in an
@@ -358,7 +523,7 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 			if a.builtin {
 				email, has = accounts_claude_email(fmt.tprintf("%s/.claude.json", home))
 			} else {
-				email, has = accounts_claude_email(fmt.tprintf("%s/.claude.json", accounts_slot_dir(s, &a)))
+				email, has = accounts_claude_slot_email(s, &a)
 				if !has && len(a.store) > 0 do email, has = diri1_claude_store_identity(a.store) // diri1_accounts.odin
 			}
 		case .Codex:
@@ -396,6 +561,10 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 					}
 				}
 			}
+		case .OpenCode:
+			email, has = accounts_opencode_slot_identity(s, &a)
+		case .Muse:
+			email, has = accounts_muse_slot_identity(s, &a)
 		}
 		if has != a.has_login {a.has_login = has; changed = true}
 		if len(email) > 0 && email != a.name && !a.named {
@@ -624,10 +793,11 @@ SIGNIN_SHELL :: Signin_Shell.PowerShell when ODIN_OS == .Windows else Signin_She
 // after Ctrl+C. Antigravity also forces agy's file token storage and points it at the slot, so
 // the CLI's own Keychain login is never touched.
 accounts_signin_text :: proc(p: Account_Provider, dir: string, shell := SIGNIN_SHELL) -> string {
-	Signin_Var :: struct {name: string, value: string} // value "" = the slot folder
+	Signin_Var :: struct {name: string, value: string} // value "" = the slot path
 	vars: [3]Signin_Var
 	nvars := 0
 	login: string
+	slot_path := dir
 	#partial switch p {
 	case .Claude:
 		vars[0] = {"CLAUDE_SECURESTORAGE_CONFIG_DIR", ""}
@@ -641,8 +811,17 @@ accounts_signin_text :: proc(p: Account_Provider, dir: string, shell := SIGNIN_S
 		vars[1] = {"AGY_CLI_FORCE_FILE_TOKEN_STORAGE", "1"}
 		nvars, login = 2, "agy login"
 	case .Grok:
-		vars[0] = {"GROK_HOME", ""}
+		slot_path = fmt.tprintf("%s/auth.json", dir)
+		vars[0] = {"GROK_AUTH_PATH", ""}
 		nvars, login = 1, "grok login"
+	case .OpenCode:
+		slot_path = fmt.tprintf("%s/data", dir)
+		vars[0] = {"XDG_DATA_HOME", ""}
+		nvars, login = 1, "opencode auth login"
+	case .Muse:
+		slot_path = fmt.tprintf("%s/config", dir)
+		vars[0] = {"XDG_CONFIG_HOME", ""}
+		nvars, login = 1, "muse login"
 	case: return ""
 	}
 	val :: proc(v, dir: string) -> string {return len(v) > 0 ? v : dir}
@@ -652,7 +831,7 @@ accounts_signin_text :: proc(p: Account_Provider, dir: string, shell := SIGNIN_S
 			strings.write_byte(&q, '\'')
 			for r in s {
 				switch r {
-				case '\'', '\u2018', '\u2019', '\u201a', '\u201b': strings.write_rune(&q, r) // each of these ends a quoted string unless doubled
+				case '\'', '\u2018', '\u2019', '\u201a', '\u201b': strings.write_rune(&q, r)
 				}
 				strings.write_rune(&q, r)
 			}
@@ -667,11 +846,11 @@ accounts_signin_text :: proc(p: Account_Provider, dir: string, shell := SIGNIN_S
 				strings.write_string(&set, "; ")
 			}
 			fmt.sbprintf(&list, "$env:%s", vars[i].name)
-			fmt.sbprintf(&set, "$env:%s = %s", vars[i].name, ps_quote(val(vars[i].value, dir)))
+			fmt.sbprintf(&set, "$env:%s = %s", vars[i].name, ps_quote(val(vars[i].value, slot_path)))
 		}
 		return strings.concatenate({"$was = ", strings.to_string(list), "; try { ", strings.to_string(set), "; ", login, " } finally { ", strings.to_string(list), " = $was }"}, context.temp_allocator)
 	}
-	qdir, _ := strings.replace_all(dir, "'", `'\''`, context.temp_allocator)
+	qdir, _ := strings.replace_all(slot_path, "'", `'\''`, context.temp_allocator)
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, "env")
 	for i in 0 ..< nvars {
@@ -764,16 +943,14 @@ accounts_remove :: proc(s: ^Accounts_Store, id: string) -> bool {
 accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 	if to == nil || !to.has_login do return false
 	p := to.provider
-	if p == .Codex {
+	if p == .Codex && len(to.store) > 0 {
+		// Diri 1.0 imported Codex store: keep its live-file swap compatibility path.
 		home := accounts_home(s)
 		live := fmt.tprintf("%s/.codex/auth.json", home)
 		cur_data, have_cur := acc_read_regular(live)
 		if from := accounts_find(s, s.active[.Codex]); from != nil && from.id != to.id && have_cur {
-			// Keep tokens Codex refreshed while it was in use, if the file is still that account's.
 			id, _ := accounts_codex_identity(cur_data)
 			if len(from.ident) == 0 || id == from.ident {
-				// Into Odin's own slot: a store read in place (Diri 1.0's) is never written. From here
-				// on the account uses its own slot, which holds the newer tokens.
 				dir := accounts_own_slot_dir(s, from)
 				acc_mkdirs(dir)
 				if acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data) do replace_str(&from.store, "")
@@ -788,32 +965,24 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
 		}
 		if !acc_write_private(live, src) do return false
+	} else if p == .Codex {
+		if _, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_own_slot_dir(s, to))); !ok do return false
+		accounts_prepare_codex_slot(s, to)
 	} else if p == .Antigravity {
 		// Antigravity accounts keep their login in their own slot and run with that slot as
 		// agy's app data dir; switching never touches the CLI's own login.
 		if _, ok := accounts_gemini_slot_token(s, to); !ok do return false
 		accounts_prepare_antigravity_slot(s, to)
 	} else if p == .Grok {
-		home := accounts_home(s)
-		live := fmt.tprintf("%s/.grok/auth.json", home)
-		cur_data, have_cur := acc_read_regular(live)
-		if from := accounts_find(s, s.active[.Grok]); from != nil && from.id != to.id && have_cur {
-			_, id, gok := accounts_grok_identity(cur_data)
-			if gok && (len(from.ident) == 0 || id == from.ident) {
-				dir := accounts_own_slot_dir(s, from)
-				acc_mkdirs(dir)
-				_ = acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data)
-			}
-		}
-		src, ok := accounts_grok_slot_auth(s, to)
-		if !ok do return false
-		acc_mkdirs(fmt.tprintf("%s/.grok", home))
-		if have_cur {
-			bdir := fmt.tprintf("%s/logins/grok", s.dir)
-			acc_mkdirs(bdir)
-			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
-		}
-		if !acc_write_private(live, src) do return false
+		if _, ok := accounts_grok_slot_auth(s, to); !ok do return false
+	} else if p == .OpenCode {
+		accounts_prepare_opencode_slot(s, to)
+		_, has := accounts_opencode_slot_identity(s, to)
+		if !has do return false
+	} else if p == .Muse {
+		accounts_prepare_muse_slot(s, to)
+		_, has := accounts_muse_slot_identity(s, to)
+		if !has do return false
 	}
 	replace_str(&s.active[p], to.id)
 	_ = accounts_save(s)
@@ -911,14 +1080,53 @@ accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynam
 	a := accounts_find(s, s.active[lp])
 	if a == nil do return ""
 	if a.provider == .Claude && !a.builtin {
-		env := fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", accounts_slot_dir(s, a))
-		inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring(env, context.temp_allocator))
+		slot := accounts_slot_dir(s, a)
+		if _, file_login := acc_read_regular(fmt.tprintf("%s/.credentials.json", slot)); file_login {
+			accounts_prepare_claude_slot(s, a)
+			env := fmt.tprintf("CLAUDE_CONFIG_DIR=%s", slot)
+			inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring(env, context.temp_allocator), strings.clone_to_cstring(fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", slot), context.temp_allocator))
+		} else {
+			env := fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", slot)
+			inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring(env, context.temp_allocator))
+		}
+	} else if a.provider == .Codex {
+		if len(a.store) == 0 {
+			accounts_prepare_codex_slot(s, a)
+			env := fmt.tprintf("CODEX_HOME=%s", accounts_slot_dir(s, a))
+			inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring(env, context.temp_allocator))
+		}
 	} else if a.provider == .Antigravity {
 		_, _ = accounts_gemini_slot_token(s, a) // promote a nested CLI slot token before launch
 		accounts_prepare_antigravity_slot(s, a)
 		slot := fmt.tprintf("ANTIGRAVITY_APP_DATA_DIR=%s", accounts_slot_dir(s, a))
 		inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", context.temp_allocator), strings.clone_to_cstring(slot, context.temp_allocator))
 	}
+	return a.id
+}
+
+// Applies the active account of an ACP agent (Grok, OpenCode, Muse Code) by pointing its CLI at
+// the account slot's config/auth location; the CLI's own login stays untouched as the fallback.
+accounts_apply_acp_argv :: proc(s: ^Accounts_Store, model_id: string, argv: ^[dynamic]cstring) -> string {
+	lp, ok := account_provider_for_model_id(model_id)
+	if !ok do return ""
+	a := accounts_find(s, s.active[lp])
+	if a == nil || !a.has_login do return ""
+	slot := accounts_slot_dir(s, a)
+	kv := ""
+	switch lp {
+	case .Grok:
+		if _, good := accounts_grok_slot_auth(s, a); !good do return ""
+		kv = fmt.tprintf("GROK_AUTH_PATH=%s/auth.json", slot)
+	case .OpenCode:
+		accounts_prepare_opencode_slot(s, a)
+		kv = fmt.tprintf("XDG_DATA_HOME=%s/data", slot)
+	case .Muse:
+		accounts_prepare_muse_slot(s, a)
+		kv = fmt.tprintf("XDG_CONFIG_HOME=%s/config", slot)
+	case .Claude, .Codex, .Antigravity:
+		return ""
+	}
+	inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring(kv, context.temp_allocator))
 	return a.id
 }
 
@@ -963,6 +1171,44 @@ accounts_daemon_broadcast :: proc(d: ^Daemon) {
 	daemon_broadcast_line(d, accounts_build_event(&g_accounts))
 }
 
+@(private = "file")
+acc_send_oauth_event :: proc(client_fd: i32, id, url: string) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"account_oauth\",\"id\":")
+	json_write_str(&sb, id)
+	strings.write_string(&sb, ",\"url\":")
+	json_write_str(&sb, url)
+	strings.write_byte(&sb, '}')
+	daemon_send_line(client_fd, strings.to_string(sb))
+}
+
+@(private = "file")
+acc_send_signin_event :: proc(client_fd: i32, cmd: string) {
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, "{\"ev\":\"account_signin\",\"cmd\":")
+	json_write_str(&sb, cmd)
+	strings.write_byte(&sb, '}')
+	daemon_send_line(client_fd, strings.to_string(sb))
+}
+
+// Starts the browser flow for an account that has no login yet; when it cannot start, falls
+// back to the CLI's own sign-in pointed at that account's slot.
+@(private = "file")
+accounts_start_signin :: proc(s: ^Accounts_Store, client_fd: i32, a: ^Account) {
+	if a == nil || a.has_login do return
+	if _, has_oauth := accounts_oauth_config(a.provider); has_oauth {
+		url, err := accounts_oauth_begin(s, a)
+		if len(err) == 0 {
+			if len(url) > 0 do acc_send_oauth_event(client_fd, a.id, url)
+			return
+		}
+	}
+	if cmd := accounts_signin_cmd(s, a); len(cmd) > 0 {
+		_ = accounts_save(s)
+		acc_send_signin_event(client_fd, cmd)
+	}
+}
+
 accounts_daemon_on_limit :: proc(d: ^Daemon, p: Agent_Provider, account: string, reset, now: i64) -> (string, bool) {
 	name, ok := accounts_on_limit(&g_accounts, p, account, reset, now)
 	if len(account) > 0 do accounts_daemon_broadcast(d)
@@ -1002,48 +1248,22 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 		if !ok do return true
 		// Antigravity signs in with OAuth in the browser, into Diri's own account slot. Only when
 		// that can't start does it fall back to the CLI's own sign-in, also into that slot.
-		if p == .Antigravity {
+		if _, has_oauth := accounts_oauth_config(p); has_oauth {
 			id, url, cmd, aok := accounts_oauth_add(s, p)
 			if aok {
-				if len(url) > 0 {
-					sb := strings.builder_make(context.temp_allocator)
-					strings.write_string(&sb, "{\"ev\":\"account_oauth\",\"id\":")
-					json_write_str(&sb, id)
-					strings.write_string(&sb, ",\"url\":")
-					json_write_str(&sb, url)
-					strings.write_byte(&sb, '}')
-					daemon_send_line(client_fd, strings.to_string(sb))
-				} else if len(cmd) > 0 {
-					sb := strings.builder_make(context.temp_allocator)
-					strings.write_string(&sb, "{\"ev\":\"account_signin\",\"cmd\":")
-					json_write_str(&sb, cmd)
-					strings.write_byte(&sb, '}')
-					daemon_send_line(client_fd, strings.to_string(sb))
-				}
+				if len(url) > 0 do acc_send_oauth_event(client_fd, id, url)
+				else if len(cmd) > 0 do acc_send_signin_event(client_fd, cmd)
 			}
 			accounts_daemon_broadcast(d)
 			return true
 		}
-		if _, cmd, aok := accounts_add(s, p); aok {
-			sb := strings.builder_make(context.temp_allocator)
-			strings.write_string(&sb, "{\"ev\":\"account_signin\",\"cmd\":")
-			json_write_str(&sb, cmd)
-			strings.write_byte(&sb, '}')
-			daemon_send_line(client_fd, strings.to_string(sb))
-		}
+		if _, cmd, aok := accounts_add(s, p); aok do acc_send_signin_event(client_fd, cmd)
 		accounts_daemon_broadcast(d)
 		return true
 	case "accounts_signin": // sign in again to an account that has no login
 		_ = accounts_refresh(s)
 		if a := accounts_find(s, json_obj_str(obj, "id", "")); a != nil && !a.has_login {
-			if cmd := accounts_signin_cmd(s, a); len(cmd) > 0 {
-				_ = accounts_save(s)
-				sb := strings.builder_make(context.temp_allocator)
-				strings.write_string(&sb, "{\"ev\":\"account_signin\",\"cmd\":")
-				json_write_str(&sb, cmd)
-				strings.write_byte(&sb, '}')
-				daemon_send_line(client_fd, strings.to_string(sb))
-			}
+			accounts_start_signin(s, client_fd, a)
 		}
 		accounts_daemon_broadcast(d)
 		return true
@@ -1070,21 +1290,29 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 // ── App side: the daemon's catalog, as last sent ─────────────────────────────
 
 Accounts_View :: struct {
-	store:             Accounts_Store,
-	version:           u64,
-	pending_signin:    string, // a fallback sign-in command to open in a terminal tab
-	pending_oauth_url: string, // an OAuth page to open in the browser
+	store:               Accounts_Store,
+	version:             u64,
+	pending_signin:      string, // a fallback sign-in command to open in a terminal tab
+	pending_oauth_url:   string, // an OAuth page to open in the browser
+	pending_oauth_id:    string,
+	pending_oauth_code:  string,
+	pending_oauth_prov:  string,
+	oauth_error:         string,
 }
 
 g_accounts_view: Accounts_View
+// Background model/limit probes read the catalog while the main thread applies daemon events.
+g_accounts_view_mu: sync.Mutex
 
 accounts_client_apply :: proc(obj: json.Object) -> bool {
 	switch json_obj_str(obj, "ev", "") {
 	case "accounts":
 		if av, ok := obj["accounts"]; ok {
 			if ao, is_o := av.(json.Object); is_o {
+				sync.mutex_lock(&g_accounts_view_mu)
 				accounts_parse_obj(&g_accounts_view.store, ao)
 				g_accounts_view.version += 1
+				sync.mutex_unlock(&g_accounts_view_mu)
 				return true
 			}
 		}
@@ -1093,6 +1321,24 @@ accounts_client_apply :: proc(obj: json.Object) -> bool {
 		return true
 	case "account_oauth":
 		replace_str(&g_accounts_view.pending_oauth_url, json_obj_str(obj, "url", ""))
+		replace_str(&g_accounts_view.pending_oauth_id, json_obj_str(obj, "id", ""))
+		replace_str(&g_accounts_view.pending_oauth_code, "")
+		replace_str(&g_accounts_view.pending_oauth_prov, "")
+		replace_str(&g_accounts_view.oauth_error, "")
+		return true
+	case "account_oauth_device":
+		replace_str(&g_accounts_view.pending_oauth_url, json_obj_str(obj, "url", ""))
+		replace_str(&g_accounts_view.pending_oauth_id, json_obj_str(obj, "id", ""))
+		replace_str(&g_accounts_view.pending_oauth_code, json_obj_str(obj, "code", ""))
+		replace_str(&g_accounts_view.pending_oauth_prov, json_obj_str(obj, "provider", ""))
+		replace_str(&g_accounts_view.oauth_error, "")
+		return true
+	case "account_oauth_done":
+		replace_str(&g_accounts_view.pending_oauth_url, "")
+		replace_str(&g_accounts_view.pending_oauth_id, "")
+		replace_str(&g_accounts_view.pending_oauth_code, "")
+		replace_str(&g_accounts_view.pending_oauth_prov, "")
+		replace_str(&g_accounts_view.oauth_error, json_obj_bool(obj, "ok", false) ? "" : json_obj_str(obj, "error", ""))
 		return true
 	}
 	return false
@@ -1102,6 +1348,54 @@ accounts_view_active :: proc(p: Agent_Provider) -> string {
 	lp, ok := account_provider_from_agent(p)
 	if !ok do return ""
 	return g_accounts_view.store.active[lp]
+}
+
+// Environment pairs for the active Diri account of `p`, for model probes run by the app
+// process. Empty when no Diri account is active (the CLI's own login remains in use).
+accounts_view_probe_env :: proc(p: Account_Provider, allocator := context.temp_allocator) -> []string {
+	sync.mutex_lock(&g_accounts_view_mu)
+	defer sync.mutex_unlock(&g_accounts_view_mu)
+	s := &g_accounts_view.store
+	a := accounts_find(s, s.active[p])
+	if a == nil || !a.has_login do return nil
+	slot := accounts_slot_dir(s, a)
+	out := make([dynamic]string, 0, 3, allocator)
+	switch p {
+	case .Claude:
+		if a.builtin do return nil
+		if _, ok := acc_read_regular(fmt.tprintf("%s/.credentials.json", slot)); !ok do return nil
+		append(&out, fmt.tprintf("CLAUDE_CONFIG_DIR=%s", slot), fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", slot))
+	case .Codex:
+		if len(a.store) == 0 do append(&out, fmt.tprintf("CODEX_HOME=%s", slot))
+	case .Antigravity:
+		append(&out, "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", fmt.tprintf("ANTIGRAVITY_APP_DATA_DIR=%s", slot))
+	case .Grok:
+		append(&out, fmt.tprintf("GROK_AUTH_PATH=%s/auth.json", slot))
+	case .OpenCode:
+		append(&out, fmt.tprintf("XDG_DATA_HOME=%s/data", slot))
+	case .Muse:
+		append(&out, fmt.tprintf("XDG_CONFIG_HOME=%s/config", slot))
+	}
+	return out[:]
+}
+
+accounts_view_probe_env_acp :: proc(model_id: string, allocator := context.temp_allocator) -> []string {
+	p, ok := account_provider_for_model_id(model_id)
+	if !ok do return nil
+	return accounts_view_probe_env(p, allocator)
+}
+
+// Per-account OpenCode data folders to scan for history, under `data_root`.
+accounts_view_opencode_data_dirs :: proc(data_root: string, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, 0, 4, allocator)
+	sync.mutex_lock(&g_accounts_view_mu)
+	defer sync.mutex_unlock(&g_accounts_view_mu)
+	for &a in g_accounts_view.store.accounts {
+		if a.provider != .OpenCode || !a.has_login || len(a.id) == 0 do continue
+		dir := fmt.tprintf("%s/logins/opencode/%s/data/opencode", data_root, a.id)
+		if os.exists(dir) do append(&out, dir)
+	}
+	return out[:]
 }
 
 // The account a paused session of `p` could switch to now, if any.

@@ -20,10 +20,10 @@ test_accounts_grok_login_and_switch :: proc(t: ^testing.T) {
 	id2, cmd, ok := accounts_add(&s, .Grok)
 	testing.expect(t, ok)
 	testing.expect_value(t, accounts_count(&s, .Grok), 2)
-	slot1 := accounts_slot_dir(&s, accounts_find(&s, s.active[.Grok]))
-	slot2 := accounts_slot_dir(&s, accounts_find(&s, id2))
-	testing.expect(t, strings.contains(cmd, fmt.tprintf("env GROK_HOME='%s' grok login", slot2)), cmd)
 	a1 := accounts_find(&s, s.active[.Grok])
+	slot1 := accounts_slot_dir(&s, a1)
+	slot2 := accounts_slot_dir(&s, accounts_find(&s, id2))
+	testing.expect_value(t, cmd, fmt.tprintf("env GROK_AUTH_PATH='%s/auth.json' grok login", slot2))
 	testing.expect(t, a1 != nil && a1.has_login)
 	testing.expect_value(t, a1.name, "one@example.com")
 	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", slot1)), "fake-key-1"))
@@ -34,23 +34,22 @@ test_accounts_grok_login_and_switch :: proc(t: ^testing.T) {
 	testing.expect(t, a2 != nil && a2.has_login)
 	testing.expect_value(t, a2.name, "two@example.com")
 
-	// Grok refreshed its live token while account 1 was active: switching saves it back to slot 1.
-	at_write(live, `{"https://auth.x.ai::cid":{"key":"fake-key-1r","auth_mode":"oidc","user_id":"user-1","email":"one@example.com"}}`)
+	// Switching only selects the slot; the CLI's own live login is never touched.
 	testing.expect(t, accounts_activate(&s, a2))
 	testing.expect_value(t, s.active[.Grok], id2)
-	testing.expect(t, strings.contains(at_read(live), "fake-key-2"))
-	testing.expect_value(t, at_mode(live), u32(0o600))
-	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", slot1)), "fake-key-1r"))
-	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/logins/grok/previous-auth.json", s.dir)), "fake-key-1r"))
+	testing.expect(t, strings.contains(at_read(live), "fake-key-1"))
+	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", slot1)), "fake-key-1"))
+	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", slot2)), "fake-key-2"))
 
-	// Switching back installs account 1's saved login.
+	argv := make([dynamic]cstring, 0, 4, context.temp_allocator)
+	append(&argv, cstring("grok"), cstring("acp"), nil)
+	testing.expect_value(t, accounts_apply_acp_argv(&s, "acp:grok-build", &argv), id2)
+	testing.expect_value(t, string(argv[0]), "/usr/bin/env")
+	testing.expect_value(t, string(argv[1]), fmt.tprintf("GROK_AUTH_PATH=%s/auth.json", slot2))
+
+	// Switching back installs nothing into the live file either.
 	testing.expect(t, accounts_activate(&s, accounts_find(&s, a1.id)))
-	testing.expect(t, strings.contains(at_read(live), "fake-key-1r"))
-
-	// A live file belonging to another account is never saved over the slot.
-	at_write(live, `{"https://auth.x.ai::cid":{"key":"fake-key-x","user_id":"user-x","email":"x@else.test"}}`)
-	testing.expect(t, accounts_activate(&s, a2))
-	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", slot1)), "fake-key-1r"))
+	testing.expect(t, strings.contains(at_read(live), "fake-key-1"))
 
 	// Saved and read back; the client copy carries no secrets or slot paths.
 	n: Accounts_Store
@@ -58,11 +57,10 @@ test_accounts_grok_login_and_switch :: proc(t: ^testing.T) {
 	accounts_load(&n, s.dir)
 	defer {accounts_clear(&n); delete(n.accounts); delete(n.dir)}
 	testing.expect_value(t, len(n.accounts), 2)
-	testing.expect_value(t, n.active[.Grok], id2)
+	testing.expect_value(t, n.active[.Grok], a1.id)
 	ev := accounts_build_event(&s)
 	testing.expect(t, !strings.contains(ev, "fake-key") && !strings.contains(ev, slot2), ev)
 }
-
 @(private = "file")
 at_store :: proc(s: ^Accounts_Store, name: string) -> (dir: string) {
 	dir = fmt.tprintf("%s/diri-acc-%s-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, os.get_pid(), diri_now_unix())
@@ -182,30 +180,32 @@ test_accounts_codex_switch_swaps_auth_file :: proc(t: ^testing.T) {
 
 	at_write(fmt.tprintf("%s/auth.json", slot2), at_codex_auth("acct-B", "b@team.test", "B1"))
 	_ = accounts_refresh(&s)
-	// Codex refreshed A's tokens while it was in use: the switch keeps them.
-	at_write(live, at_codex_auth("acct-A", "a@team.test", "A2"))
+	// Switching selects the slot; the CLI's own auth.json is untouched.
 	testing.expect(t, accounts_activate(&s, accounts_find(&s, id2)))
-	testing.expect(t, strings.contains(at_read(live), "fake-access-B1"))
-	testing.expect_value(t, at_mode(live), u32(0o600))
-	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", accounts_slot_dir(&s, &s.accounts[0]))), "fake-access-A2"))
-	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/logins/codex/previous-auth.json", s.dir)), "fake-access-A2"))
-	testing.expect_value(t, at_read(fmt.tprintf("%s/.codex/config.toml", s.home)), "model = \"gpt-5\"\n") // nothing else touched
-
-	// A live file that belongs to someone else is never saved over B's slot.
-	at_write(live, at_codex_auth("acct-X", "x@else.test", "X1"))
-	testing.expect(t, accounts_activate(&s, &s.accounts[0]))
+	testing.expect(t, strings.contains(at_read(live), "fake-access-A1"))
 	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", slot2)), "fake-access-B1"))
-	testing.expect(t, strings.contains(at_read(live), "fake-access-A2"))
+	// The slot shares config.toml so projects/configuration stay the same.
+	testing.expect_value(t, at_read(fmt.tprintf("%s/config.toml", slot2)), "model = \"gpt-5\"\n")
 
-	// A symlinked live file is refused, not followed.
+	argv := make([dynamic]cstring, 0, 4, context.temp_allocator)
+	append(&argv, cstring("codex"), cstring("app-server"), nil)
+	testing.expect_value(t, accounts_apply_argv(&s, .Codex, &argv), id2)
+	testing.expect_value(t, string(argv[0]), "/usr/bin/env")
+	testing.expect_value(t, string(argv[1]), fmt.tprintf("CODEX_HOME=%s", slot2))
+
+	// A symlinked live file is still refused by the legacy store path.
+	legacy := accounts_new_slot(&s, .Codex)
+	legacy.store = fmt.tprintf("%s/legacy-store", dir)
+	at_write(fmt.tprintf("%s/auth.json", legacy.store), at_codex_auth("acct-C", "c@team.test", "C1"))
+	legacy.has_login = true
+	replace_str(&s.active[.Codex], legacy.id)
 	os.remove(live)
 	target := fmt.tprintf("%s/elsewhere.json", dir)
 	at_write(target, "{}")
 	_ = os.symlink(target, live)
-	testing.expect(t, !accounts_activate(&s, accounts_find(&s, id2)))
+	testing.expect(t, !accounts_activate(&s, legacy))
 	testing.expect_value(t, at_read(target), "{}")
 }
-
 // The sign-in line for each shell, with a folder whose name has a space and a quote.
 @(test)
 test_accounts_signin_text_per_shell :: proc(t: ^testing.T) {
@@ -215,11 +215,15 @@ test_accounts_signin_text_per_shell :: proc(t: ^testing.T) {
 	ev(t, accounts_signin_text(.Claude, dir, .Posix), `env CLAUDE_SECURESTORAGE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' CLAUDE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' claude auth login`)
 	ev(t, accounts_signin_text(.Codex, "/Users/ana/codex-1", .Posix), "env CODEX_HOME='/Users/ana/codex-1' codex login")
 	ev(t, accounts_signin_text(.Antigravity, "/Users/ana/gemini-1", .Posix), "env ANTIGRAVITY_APP_DATA_DIR='/Users/ana/gemini-1' AGY_CLI_FORCE_FILE_TOKEN_STORAGE='1' agy login")
-	ev(t, accounts_signin_text(.Grok, "/Users/ana/grok-1", .Posix), "env GROK_HOME='/Users/ana/grok-1' grok login")
+	ev(t, accounts_signin_text(.Grok, "/Users/ana/grok-1", .Posix), "env GROK_AUTH_PATH='/Users/ana/grok-1/auth.json' grok login")
+	ev(t, accounts_signin_text(.OpenCode, "/Users/ana/opencode-1", .Posix), "env XDG_DATA_HOME='/Users/ana/opencode-1/data' opencode auth login")
+	ev(t, accounts_signin_text(.Muse, "/Users/ana/muse-1", .Posix), "env XDG_CONFIG_HOME='/Users/ana/muse-1/config' muse login")
 	ev(t, accounts_signin_text(.Claude, dir, .PowerShell), "$was = $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; $env:CLAUDE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; claude auth login } finally { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR = $was }")
 	ev(t, accounts_signin_text(.Codex, "C:/Users/O\u2019Neil/codex-1", .PowerShell), "$was = $env:CODEX_HOME; try { $env:CODEX_HOME = 'C:/Users/O\u2019\u2019Neil/codex-1'; codex login } finally { $env:CODEX_HOME = $was }")
 	ev(t, accounts_signin_text(.Antigravity, "C:/g", .PowerShell), "$was = $env:ANTIGRAVITY_APP_DATA_DIR, $env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE; try { $env:ANTIGRAVITY_APP_DATA_DIR = 'C:/g'; $env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE = '1'; agy login } finally { $env:ANTIGRAVITY_APP_DATA_DIR, $env:AGY_CLI_FORCE_FILE_TOKEN_STORAGE = $was }")
-	ev(t, accounts_signin_text(.Grok, "C:/g", .PowerShell), "$was = $env:GROK_HOME; try { $env:GROK_HOME = 'C:/g'; grok login } finally { $env:GROK_HOME = $was }")
+	ev(t, accounts_signin_text(.Grok, "C:/g", .PowerShell), "$was = $env:GROK_AUTH_PATH; try { $env:GROK_AUTH_PATH = 'C:/g/auth.json'; grok login } finally { $env:GROK_AUTH_PATH = $was }")
+	ev(t, accounts_signin_text(.OpenCode, "C:/g", .PowerShell), "$was = $env:XDG_DATA_HOME; try { $env:XDG_DATA_HOME = 'C:/g/data'; opencode auth login } finally { $env:XDG_DATA_HOME = $was }")
+	ev(t, accounts_signin_text(.Muse, "C:/g", .PowerShell), "$was = $env:XDG_CONFIG_HOME; try { $env:XDG_CONFIG_HOME = 'C:/g/config'; muse login } finally { $env:XDG_CONFIG_HOME = $was }")
 }
 
 // The same line run by this system's shell, the login swapped for a print of the folder it is given.
@@ -227,12 +231,14 @@ test_accounts_signin_text_per_shell :: proc(t: ^testing.T) {
 test_accounts_signin_text_runs :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	dir :: "C:/Users/Ana O'Neil/$HOME `x` 100%/acc-1"
-	logins := [?]struct {p: Account_Provider, login, var: string}{
-		{.Claude, "claude auth login", "CLAUDE_SECURESTORAGE_CONFIG_DIR"},
-		{.Claude, "claude auth login", "CLAUDE_CONFIG_DIR"},
-		{.Codex, "codex login", "CODEX_HOME"},
-		{.Antigravity, "agy login", "ANTIGRAVITY_APP_DATA_DIR"},
-		{.Grok, "grok login", "GROK_HOME"},
+	logins := [?]struct {p: Account_Provider, login, var, suffix: string}{
+		{.Claude, "claude auth login", "CLAUDE_SECURESTORAGE_CONFIG_DIR", ""},
+		{.Claude, "claude auth login", "CLAUDE_CONFIG_DIR", ""},
+		{.Codex, "codex login", "CODEX_HOME", ""},
+		{.Antigravity, "agy login", "ANTIGRAVITY_APP_DATA_DIR", ""},
+		{.Grok, "grok login", "GROK_AUTH_PATH", "/auth.json"},
+		{.OpenCode, "opencode auth login", "XDG_DATA_HOME", "/data"},
+		{.Muse, "muse login", "XDG_CONFIG_HOME", "/config"},
 	}
 	for l in logins {
 		show := fmt.tprintf("[Console]::Write($env:%s)" when ODIN_OS == .Windows else `sh -c 'printf %%s "$%s"'`, l.var)
@@ -242,7 +248,7 @@ test_accounts_signin_text_runs :: proc(t: ^testing.T) {
 			argv[4] = fmt.tprintf("$env:%s = 'mine'; %s; [Console]::Write('|' + $env:%s)", l.var, line, l.var)
 		}
 		st, out, errb, err := proc_exec(os.Process_Desc{command = argv}, context.temp_allocator)
-		want := dir + "|mine" when ODIN_OS == .Windows else dir
+		want := fmt.tprintf("%s%s|mine", dir, l.suffix) when ODIN_OS == .Windows else fmt.tprintf("%s%s", dir, l.suffix)
 		testing.expectf(t, err == nil && st.exit_code == 0 && string(out) == want, "%s: %q %s", l.var, string(out), string(errb))
 	}
 }
@@ -328,8 +334,8 @@ test_accounts_oauth_antigravity_url_and_token_file :: proc(t: ^testing.T) {
 	defer at_free(&s, dir)
 	cfg, ok := accounts_oauth_config(.Antigravity)
 	testing.expect(t, ok)
-	testing.expect(t, strings.contains(cfg.redirect_uri, "localhost:51121/oauth-callback"))
-	url := accounts_oauth_authorize_url(cfg, "verifier-test", "state-test")
+	testing.expect(t, cfg.redirect_host == "localhost" && cfg.redirect_path == "/oauth-callback")
+	url := accounts_oauth_authorize_url(cfg, "verifier-test", "state-test", "http://localhost:51121/oauth-callback")
 	for need in ([?]string{"accounts.google.com/o/oauth2/v2/auth", "response_type=code", "client_id=", "redirect_uri=", "code_challenge=", "code_challenge_method=S256", "state=state-test", "access_type=offline", "prompt=consent"}) {
 		testing.expect(t, strings.contains(url, need), need)
 	}
@@ -339,7 +345,7 @@ test_accounts_oauth_antigravity_url_and_token_file :: proc(t: ^testing.T) {
 	// The slot carries the token file and links conversation data to the usual app data folder.
 	testing.expect(t, os.exists(fmt.tprintf("%s/brain", slot)), "shared brain link exists")
 	tok := Accounts_OAuth_Token{access = "fake-access", refresh = "fake-refresh", token_type = "Bearer", email = "oauth@example.com", expires_in = 3600}
-	raw := accounts_oauth_gemini_token_json(tok, 1800000000)
+	raw := accounts_oauth_token_json_agy(tok, 1800000000)
 	testing.expect(t, strings.contains(raw, `"auth_method":"consumer"`) && strings.contains(raw, `"id_token_email":"oauth@example.com"`), raw)
 	testing.expect(t, accounts_gemini_write_slot_token(slot, transmute([]u8)raw))
 	testing.expect(t, accounts_refresh(&s))
@@ -358,4 +364,61 @@ test_accounts_oauth_antigravity_url_and_token_file :: proc(t: ^testing.T) {
 	testing.expect_value(t, string(argv[1]), "AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1")
 	testing.expect_value(t, string(argv[2]), fmt.tprintf("ANTIGRAVITY_APP_DATA_DIR=%s", slot))
 	testing.expect(t, !os.exists(live), "CLI login stays untouched")
+}
+
+
+@(test)
+test_accounts_oauth_provider_slots :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s: Accounts_Store
+	dir := at_store(&s, "oauth-providers")
+	defer at_free(&s, dir)
+
+	cases := [?]struct {
+		p: Account_Provider,
+		tok: Accounts_OAuth_Token,
+		file: string,
+		env_key: string,
+	}{
+		{.Claude, {access = "claude-access", refresh = "claude-refresh", email = "claude@example.com", expires_in = 3600}, ".credentials.json", "CLAUDE_CONFIG_DIR"},
+		{.Codex, {access = "codex-access", refresh = "codex-refresh", id_token = "eyJhbGciOiJub25lIn0.eyJlbWFpbCI6ImNvZGV4QGV4YW1wbGUuY29tIiwiaHR0cHM6Ly9hcGkub3BlbmFpLmNvbS9hdXRoIjp7ImNoYXRncHRfYWNjb3VudF9pZCI6ImFjY3QtMSJ9fQ.sig", expires_in = 3600}, "auth.json", "CODEX_HOME"},
+		{.Grok, {access = "grok-access", refresh = "grok-refresh", email = "grok@example.com", expires_in = 3600}, "auth.json", "GROK_AUTH_PATH"},
+		{.OpenCode, {access = "oc-access", refresh = "oc-refresh", email = "oc@example.com", org_id = "org-1", expires_in = 3600}, "data/opencode/auth.json", "XDG_DATA_HOME"},
+		{.Muse, {access = "dca:fake", email = "muse@example.com", expires_in = 3600}, "config/muse/auth.json", "XDG_CONFIG_HOME"},
+	}
+	for c in cases {
+		a := accounts_new_slot(&s, c.p)
+		slot := accounts_own_slot_dir(&s, a)
+		testing.expect(t, accounts_oauth_store_credential(c.p, slot, c.tok), "store credential")
+		testing.expect(t, os.exists(fmt.tprintf("%s/%s", slot, c.file)), c.file)
+		testing.expect_value(t, at_mode(fmt.tprintf("%s/%s", slot, c.file)), u32(0o600))
+		_ = accounts_refresh(&s)
+		a = accounts_find(&s, a.id)
+		testing.expect(t, a != nil && a.has_login, "refresh sees login")
+		if c.p != .Codex do testing.expect_value(t, a.name, c.tok.email)
+		testing.expect(t, accounts_activate(&s, a))
+	}
+	// Claude runs with CLAUDE_CONFIG_DIR at the slot and keeps a shared projects link.
+	cl := accounts_find(&s, s.active[.Claude])
+	cl_slot := accounts_own_slot_dir(&s, cl)
+	argv := make([dynamic]cstring, 0, 4, context.temp_allocator)
+	append(&argv, cstring("claude"), cstring("-p"), nil)
+	_ = accounts_apply_argv(&s, .Claude, &argv)
+	testing.expect_value(t, string(argv[1]), fmt.tprintf("CLAUDE_CONFIG_DIR=%s", cl_slot))
+	testing.expect(t, os.exists(fmt.tprintf("%s/projects", cl_slot)), "shared claude projects link")
+
+	// OpenCode/Muse/Grok ACP agents receive their isolated config env.
+	oc := accounts_find(&s, s.active[.OpenCode])
+	mo := accounts_find(&s, s.active[.Muse])
+	for c in ([?]struct {id, want: string}{
+		{"acp:opencode/fake/model", fmt.tprintf("XDG_DATA_HOME=%s/data", accounts_own_slot_dir(&s, oc))},
+		{"acp:muse", fmt.tprintf("XDG_CONFIG_HOME=%s/config", accounts_own_slot_dir(&s, mo))},
+	}) {
+		av := make([dynamic]cstring, 0, 4, context.temp_allocator)
+		append(&av, cstring("/usr/bin/env"), cstring("PATH=x"), cstring("prog"), nil)
+		testing.expect(t, len(accounts_apply_acp_argv(&s, c.id, &av)) > 0)
+		found := false
+		for x in av do if string(x) == c.want do found = true
+		testing.expect(t, found, c.want)
+	}
 }

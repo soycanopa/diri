@@ -52,6 +52,7 @@ ACP_AGENTS := [?]Acp_Agent_Manifest{
 	{id = "factory-droid", name = "Factory Droid", bins = {"droid"}, args = {"exec", "--output-format", "acp-daemon"}, install = "npm install -g droid", logo = -1, dirs = {".factory/bin"}},
 	{id = "mistral-vibe", name = "Mistral Vibe", bins = {"vibe-acp"}, args = {}, install = "uv tool install mistral-vibe", logo = -1},
 	{id = "kilo", name = "Kilo", bins = {"kilo"}, args = {"acp"}, install = "npm install -g @kilocode/cli", logo = -1},
+	{id = "muse", name = "Muse Code", bins = {"muse"}, args = {"acp"}, install = "curl -fsSL https://api.meta.ai/muse-launcher.sh | bash", logo = 16},
 }
 
 // Tests: look only in these dirs (no $HOME, no PATH).
