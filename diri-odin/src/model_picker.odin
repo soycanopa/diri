@@ -1320,6 +1320,25 @@ draw_picker_name :: proc(dl: ^Draw_List, name: string, mask: u64, x: f32, rr: Re
 	}
 }
 
+// Dark ink that keeps text readable over the bright green->cyan->blue fill.
+@(private = "file")
+picker_fill_ink :: proc() -> Color {
+	return Color{0.025, 0.045, 0.07, 1.0}
+}
+
+// Draws text normally, then again in ink where the animated fill sits underneath it.
+@(private = "file")
+draw_picker_contrast_text :: proc(dl: ^Draw_List, text: string, x: f32, rr: Rect, max_w, pt: f32, style: Font_Style, base, ink: Color, fill_edge: f32) -> f32 {
+	w := draw_text_ellipsized(dl, text, x, rr, max_w, pt, base, style)
+	cw := min(fill_edge, x + max_w) - x
+	if cw > 0.5 {
+		old := clip_push(dl, Rect{x, rr.y, cw, rr.h})
+		_ = draw_text_ellipsized(dl, text, x, rr, max_w, pt, ink, style)
+		dl.clip = old
+	}
+	return w
+}
+
 // Dithered green->cyan->blue fill for the effort track (shader.metal / quad.shader kind 27).
 @(private = "file")
 draw_picker_fill :: proc(dl: ^Draw_List, track: Rect, rad, fill, alpha, phase, max_glow, flash: f32) {
@@ -1360,6 +1379,11 @@ draw_picker_slider :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, m
 		p.max_flash = 0
 	}
 	p.was_max = at_max
+	reduced := diri_os_reduce_motion()
+	if reduced {
+		p.max_flash_on = false
+		p.max_flash = 0
+	}
 	if p.max_flash_on {
 		p.max_flash += dt / PICKER_MAX_FLASH_S
 		if p.max_flash >= 1 {
@@ -1374,7 +1398,8 @@ draw_picker_slider :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, m
 	if !p.pressed do p.knob.target = want // pressed: the press point, or the pointer while dragging
 	knob_anim := spring_step(&p.knob, dt, PICKER_KNOB_S)
 	anim |= knob_anim
-	if knob_anim || glow_anim || p.pressed || p.max_flash_on {
+	fill_frac := clamp(p.knob.value, 0, 1)
+	if !reduced && fill_frac > 0.001 {
 		p.fill_phase += dt
 		anim = true
 	}
@@ -1382,32 +1407,34 @@ draw_picker_slider :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, m
 	if !hov do p.hover_k = -1
 	rad: f32 = 10
 	hx := track.x + PICKER_SL_INSET + p.knob.value * (track.w - PICKER_SL_INSET * 2)
+	fill_edge := track.x + fill_frac * track.w
+	ink := picker_fill_ink()
 	draw_rect(dl, track, th.hover_fill, rad)
 	if hov && !p.pressed && p.hover_k > k {
 		prev := f32(p.hover_k) / f32(steps - 1)
 		draw_picker_fill(dl, track, rad, prev, 0.38, p.fill_phase, 0, 0)
 	}
-	draw_picker_fill(dl, track, rad, clamp(p.knob.value, 0, 1), 1.0, p.fill_phase, clamp(p.max_glow.value, 0, 1), p.max_flash_on ? p.max_flash : 0)
+	draw_picker_fill(dl, track, rad, fill_frac, 1.0, p.fill_phase, clamp(p.max_glow.value, 0, 1), p.max_flash_on ? p.max_flash : 0)
 
 	label := "Intelligence"
 	value := effort_label(opts[k])
-	lw := draw_text_ellipsized(dl, label, track.x + 12, track, track.w * 0.5, pt, th.text_secondary, .Regular)
+	lw := draw_picker_contrast_text(dl, label, track.x + 12, track, track.w * 0.5, pt, .Regular, th.text_secondary, ink, fill_edge)
 	vw := min(measure_text(value, pt, .Medium), track.w * 0.4)
-	draw_text_ellipsized(dl, value, track.x + track.w - 12 - vw, track, vw, pt, th.text, .Medium)
+	draw_picker_contrast_text(dl, value, track.x + track.w - 12 - vw, track, vw, pt, .Medium, th.text, ink, fill_edge)
 
 	// Steps, while the pointer is on the track, where the words leave room for them.
 	if hov || p.pressed do for s in 0 ..< steps {
 		x := picker_step_x(track, s, steps)
 		if s == k || x < track.x + 12 + lw + 8 || x > track.x + track.w - 12 - vw - 8 do continue
 		d: f32 = s == p.hover_k ? 3.75 : 3
-		c := th.text_muted
+		c := x < fill_edge ? ink : th.text_muted
 		c[3] *= s == p.hover_k ? 0.9 : 0.5
 		draw_rect(dl, Rect{x - d * 0.5, track.y + track.h * 0.5 - d * 0.5, d, d}, c, d * 0.5)
 	}
 
 	// Handle
 	inset: f32 = hov || p.pressed ? 7 : 8
-	hc := th.text
+	hc := fill_frac > 0.001 ? ink : th.text
 	hc[3] = p.pressed ? 1.0 : hov ? 0.5 : 0.25
 	// It gives way to the words when it reaches them (Default and the top level sit under them).
 	l1, v0 := track.x + 12 + lw, track.x + track.w - 12 - vw

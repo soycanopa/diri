@@ -621,12 +621,20 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         float3 cyan = float3(0.12, 0.78, 0.95);
         float3 blue = float3(0.20, 0.49, 1.00);
         float3 col = t < 0.5 ? mix(green, cyan, t * 2.0) : mix(cyan, blue, (t - 0.5) * 2.0);
-        float2 cell = floor(screen);
-        float n = fract(52.9829189 * fract(dot(cell, float2(0.06711056, 0.00583715))));
-        float tw = fract(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);
+        float2 cell = floor(screen / 2.0);
+        float2 flow1 = floor((screen - float2(uv.y * 22.0, sin(uv.y * 1.6 + screen.x * 0.09) * 2.5)) / 2.0);
+        float2 flow2 = floor((screen - float2(uv.y * 10.0, cos(uv.y * 1.1 + screen.x * 0.05) * 3.0)) / 2.0);
+        float hp = fract(sin(dot(cell, float2(127.1, 311.7))) * 43758.5453);
+        float h1 = fract(sin(dot(flow1, float2(12.9898, 78.233))) * 43758.5453);
+        float h2 = fract(sin(dot(flow2, float2(39.3467, 11.135))) * 23421.631);
         float mx = saturate(color.r);
-        float sparkle = smoothstep(0.935, 0.995, tw) * (0.55 + 0.45 * sin(uv.y * 4.0 + tw * 40.0));
-        col = saturate(col + float3(0.55, 0.68, 0.62) * sparkle * (0.35 + 0.45 * mx));
+        float n = fract(52.9829189 * fract(dot(flow1, float2(0.06711056, 0.00583715))) + h2 * 0.15);
+        float p1 = step(0.84, h1) * (0.35 + 0.65 * (0.5 + 0.5 * sin(uv.y * 5.0 + h1 * 30.0)));
+        float p2 = step(0.88, h2) * (0.35 + 0.65 * (0.5 + 0.5 * sin(uv.y * 3.5 + h2 * 22.0)));
+        float pd = step(0.86, hp) * (0.4 + 0.6 * (0.5 + 0.5 * sin(uv.y * 4.0 + hp * 18.0)));
+        float pixels = max(p1, p2 * 0.85);
+        col = saturate(col + float3(0.62, 0.78, 0.72) * pixels * (0.55 + 0.45 * mx));
+        col = saturate(col - float3(0.09, 0.06, 0.03) * pd * 0.65 * (0.35 + 0.65 * (1.0 - mx)));
         float flash = saturate(color.g);
         if (flash > 0.001) {
             float dx = (t - flash) / 0.16;
