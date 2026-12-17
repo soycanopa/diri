@@ -168,8 +168,8 @@
     "url": "/agents/antigravity/",
     "eyebrow": "Agents",
     "title": "Run Antigravity in parallel",
-    "letter": "A",
-    "hash": "3e3b0a4bab8bbf04"
+    "logo": "antigravity",
+    "hash": "bfe0e720590e4147"
   },
   {
     "key": "agents-gemini",

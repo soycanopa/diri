@@ -7,7 +7,7 @@
 
 # Diri
 
-Diri runs the real Claude Code, Codex, Gemini and 18 other coding agents, on
+Diri runs the real Claude Code, Codex, Antigravity and 18 other coding agents, on
 your own accounts, in one native app that opens in 80 ms. Free and open source.
 
 [Website](https://diri.sh) · [Quickstart](https://diri.sh/docs/quickstart/) ·

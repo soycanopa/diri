@@ -14,7 +14,7 @@ The small meter beside the button shows how full the conversation's context is.
 | --- | --- |
 | **Full access** | Runs everything without asking |
 | **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as **Full access** |
-| **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini |
+| **Ask first** | Asks before edits and commands. Works with Claude, Codex and Antigravity |
 | **Plan** | Reads and plans, changes nothing |
 
 New chats start in **Auto**. To change that for one project, open the permissions menu and choose **Use for new chats in** your project. To change it everywhere, use **New chats start in** in Settings › General.
@@ -43,7 +43,7 @@ You can keep writing during a run. By default your message waits just above the 
 - <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> sends the oldest waiting message now.
 - <kbd>⌥</kbd><kbd>↑</kbd> in an empty box takes the last waiting message back to edit.
 
-To always send straight away, set **Follow-up messages** to **Send now** in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Gemini and OpenCode accept messages during a run. With other agents the message waits, and **Send first** puts it ahead of the others.
+To always send straight away, set **Follow-up messages** to **Send now** in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Antigravity and OpenCode accept messages during a run. With other agents the message waits, and **Send first** puts it ahead of the others.
 
 **Stop** ends the run, including any agents you tagged.
 

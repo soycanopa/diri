@@ -18,7 +18,7 @@ Use plain words. The agent picks the tools.
 
 > Start a Codex session to fix the failing tests in storefront. Tell me when it’s done.
 
-> Ask Gemini to check this plan, then fix what it finds.
+> Ask Antigravity to check this plan, then fix what it finds.
 
 > Open localhost:3000 beside this chat.
 

@@ -9,7 +9,7 @@
   --link: #75b8fc; --running: #4ade80; --waiting: #fbbf24; --removed: #f87171;
   --shadow: 0 30px 80px -30px rgb(0 0 0 / .7);
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  --selected: rgb(255 255 255 / .11); --bubble: #1d1d1f; --claude: #d97757; --gemini: #60a5fa;
+  --selected: rgb(255 255 255 / .11); --bubble: #1d1d1f; --claude: #d97757; --antigravity: #3186ff;
   --ease: cubic-bezier(.16, 1, .3, 1);
   /* Everything that stacks, back to front. --z-bg is for a part’s own backing, inside that part only. */
   --z-bg: -1; --z-scene: -1; --z-dropdown: 1; --z-header: 2; --z-skip-link: 3; --z-modal: 4;
@@ -129,7 +129,7 @@ img { max-width: 100%; }
 
 /* From here down the page is made of the app’s own parts at a third over their size, in its colours:
    a session row with one state, a sent message, a tagged agent, the composer, a list of steps, a to-do. */
-.row .codex, .who .codex, .pill .codex { color: var(--ink); } .claude { color: var(--claude); } .gemini { color: var(--gemini); }
+.row .codex, .who .codex, .pill .codex { color: var(--ink); } .claude { color: var(--claude); } .antigravity { color: var(--antigravity); }
 .row { display: flex; align-items: center; gap: 13px; width: 100%; height: 46px; padding: 0 18px; border-radius: 23px; color: var(--body); font-size: 17px; text-align: left; transition: background-color 160ms ease-out, color 160ms ease-out; }
 .row > span:nth-last-child(2) { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .row:is([aria-current], [aria-pressed="true"]) { background: var(--selected); color: var(--ink); }

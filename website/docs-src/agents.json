@@ -44,26 +44,21 @@
       "chat": "main",
       "status": "full",
       "start": true,
-      "chatName": "Gemini",
-      "startName": "Gemini",
       "url": "https://antigravity.google/docs/cli/install/",
       "signIn": "Run `agy` and sign in with Google.",
-      "note": "Antigravity is Google's command-line agent. Diri uses it for Gemini chats, so it appears under the name Gemini in the app."
+      "note": "Antigravity is Google's command-line agent. Diri runs `agy` for Antigravity chats and for the Antigravity terminal button."
     },
     {
       "id": "gemini",
       "name": "Gemini CLI",
       "command": "gemini",
-      "chat": "other",
+      "chat": "none",
       "status": "full",
-      "start": true,
-      "chatName": "Gemini CLI",
       "install": "npm install -g @google/gemini-cli",
       "installRequirement": "Node.js",
       "url": "https://github.com/google-gemini/gemini-cli",
       "signIn": "Run `gemini` and pick one of the sign-in methods it offers.",
-      "note": "Google has two command-line agents, and Diri works with both. The **Gemini** entry in the model picker, and the Gemini terminal button, run [Antigravity](/agents/antigravity/) (`agy`). **Gemini CLI** (`gemini`) is a separate entry among the other agents, and is what this page covers.",
-      "startNote": "The Gemini button starts `agy`. To use Gemini CLI in a terminal, open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type `gemini`."
+      "note": "Gemini CLI runs in a terminal. Diri recognises it there and shows whether it is working, done or waiting for you."
     },
     {
       "id": "opencode",

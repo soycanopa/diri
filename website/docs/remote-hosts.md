@@ -30,11 +30,11 @@ Settings, then **Hosts**, shows each machine with its processor, memory, disk, s
 
 On the new session page, open the checkout menu and pick the machine under **Run on**. Diri looks for a copy of the same repository in your home folder there and uses it. If you see **Not on devbox**, clone the project on that machine first. Otherwise the session starts in the home folder.
 
-Chats there work with Claude, Codex and Gemini models. Every other agent can run there in its own terminal. For a plain terminal, find the machine in <kbd>⌘</kbd><kbd>K</kbd> and choose **New shell**.
+Chats there work with Claude, Codex and Antigravity models. Every other agent can run there in its own terminal. For a plain terminal, find the machine in <kbd>⌘</kbd><kbd>K</kbd> and choose **New shell**.
 
 Remote sessions have a small server icon in the sidebar. The sidebar's filter menu can show one machine at a time.
 
-A few things stay on your Mac: files attached to a chat, computer use, and Diri's own tools for agents. In a remote chat, Codex and Gemini can't stop to ask you, so **Ask first** lets them read but not make changes.
+A few things stay on your Mac: files attached to a chat, computer use, and Diri's own tools for agents. In a remote chat, Codex and Antigravity can't stop to ask you, so **Ask first** lets them read but not make changes.
 
 ## When the connection drops
 

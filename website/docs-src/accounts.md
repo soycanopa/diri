@@ -6,14 +6,14 @@ Diri has no account. Each agent uses its own sign-in, and you pay its provider a
 
 ## Choose which providers show
 
-Open **Settings › Providers** to see the agents available on this Mac, such as Claude Code, Codex, Gemini and the other agents you installed. Switch a provider off to keep all of its models out of the model picker. Click a provider to see its models, search them, and switch off just the ones you don’t want to see. Switched-off providers and models stay installed and signed in; switch them back on to show them again.
+Open **Settings › Providers** to see the agents available on this Mac, such as Claude Code, Codex, Antigravity and the other agents you installed. Switch a provider off to keep all of its models out of the model picker. Click a provider to see its models, search them, and switch off just the ones you don’t want to see. Switched-off providers and models stay installed and signed in; switch them back on to show them again.
 
 ## Add another account
 
-You can keep several Claude Code, Codex, Gemini and Grok accounts, for example one for work and one of your own.
+You can keep several Claude Code, Codex, Antigravity and Grok accounts, for example one for work and one of your own.
 
 1. Press <kbd>⌘</kbd><kbd>,</kbd> and open **Accounts**.
-2. Click **Add Claude Code account**, **Add Codex account**, **Add Gemini account** or **Add Grok account**. A terminal opens with the agent’s own sign-in.
+2. Click **Add Claude Code account**, **Add Codex account**, **Add Antigravity account** or **Add Grok account**. A terminal opens with the agent’s own sign-in.
 3. Finish signing in. The account appears in the list with its email address.
 
 The account you already had stays in the list. Other agents have one account, which you manage in the agent itself.
@@ -50,4 +50,4 @@ Click the cost at the bottom left of the sidebar. It shows how much of each limi
 > [!NOTE]
 > The cost is an estimate at the price each provider charges for API use. If you pay for a subscription, it isn’t what you will be billed.
 
-Diri counts Claude Code, Codex, Gemini, Pi and OpenCode from the logs they keep on your Mac, so sessions you ran outside Diri are included. Sessions on remote machines are not. Prices come from a public list that Diri updates at most once a day. A model without a listed price shows **—** for the cost, and its tokens are still counted.
+Diri counts Claude Code, Codex, Antigravity, Pi and OpenCode from the logs they keep on your Mac, so sessions you ran outside Diri are included. Sessions on remote machines are not. Prices come from a public list that Diri updates at most once a day. A model without a listed price shows **—** for the cost, and its tokens are still counted.

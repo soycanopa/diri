@@ -37,7 +37,7 @@
        "chat",
        "claude",
        "codex",
-       "gemini",
+       "antigravity",
        "agy",
        "pi",
        "opencode",
@@ -216,7 +216,7 @@
        "chat",
        "claude",
        "codex",
-       "gemini",
+       "antigravity",
        "agy",
        "pi",
        "opencode",
@@ -280,7 +280,7 @@
   },
   {
    "name": "diri_tag_agent",
-   "description": "iMessage-style cross-agent @mention: tag another model (e.g. @Claude, @Opus, @Codex, @Astra, @Gemini, @Neon), spawn an indented child session under the parent thread, relay the prompt, post the reply back inline in the parent thread, and optionally wait for its response.",
+   "description": "iMessage-style cross-agent @mention: tag another model (e.g. @Claude, @Opus, @Codex, @Astra, @Antigravity, @Neon), spawn an indented child session under the parent thread, relay the prompt, post the reply back inline in the parent thread, and optionally wait for its response.",
    "inputSchema": {
     "type": "object",
     "properties": {

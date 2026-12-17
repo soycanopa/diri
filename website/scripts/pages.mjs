@@ -4,7 +4,7 @@ import { readFile, readdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { root, site, repo, today, esc, render, frontmatter, article, ogPath, footer } from './render.mjs';
 
-const LOGOS = { 'claude-code': 'claude', codex: 'codex', copilot: 'copilot', cursor: 'cursor', gemini: 'gemini', kimi: 'kimi', opencode: 'opencode', pi: 'pi' };
+const LOGOS = { 'claude-code': 'claude', antigravity: 'antigravity', codex: 'codex', copilot: 'copilot', cursor: 'cursor', gemini: 'gemini', kimi: 'kimi', opencode: 'opencode', pi: 'pi' };
 
 const publisher = { '@type': 'Organization', name: 'Diri', url: `${site}/` };
 
@@ -159,10 +159,10 @@ If yours isn’t here, open a terminal in Diri and run it there. [Supported agen
 `;
   const { html } = await render(md);
   const grid = `<ul class="agent-grid">${agents.map(a => `<li><a href="/agents/${a.id}/">${agentLogo(a, 'sm')}<span>${esc(a.name)}</span></a></li>`).join('')}</ul>`;
-  const description = 'The coding agents you can run in Diri, from Claude Code and Codex to Gemini, Copilot and OpenCode, and which work as chats or in a terminal.';
+  const description = 'The coding agents you can run in Diri, from Claude Code and Codex to Antigravity, Copilot and OpenCode, and which work as chats or in a terminal.';
   outputs.set('agents/index.html', article({
     url: '/agents/', title: 'Every agent, side by side', docTitle: 'Supported coding agents · Diri', description, eyebrow: 'Agents',
-    lead: `Claude Code, Codex, Cursor, Gemini and ${agents.length - 4} more, with the programs and accounts you already have.`,
+    lead: `Claude Code, Codex, Cursor, Antigravity and ${agents.length - 4} more, with the programs and accounts you already have.`,
     html: grid + '\n' + html, cta: 'Run them all in Diri',
     ld: { '@context': 'https://schema.org', '@type': 'CollectionPage', headline: 'Supported coding agents', description, url: `${site}/agents/`, inLanguage: 'en', publisher },
   }));

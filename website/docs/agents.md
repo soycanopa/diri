@@ -2,7 +2,7 @@
 
 > Which coding agents you can chat with in Diri, which run in a terminal, how to install each one, and what each supports.
 
-## Claude, Codex and Gemini
+## Claude, Codex and Antigravity
 
 These three have the most complete chats. You choose the model and how much it should reason, and they can stop to ask before they act.
 
@@ -10,9 +10,9 @@ These three have the most complete chats. You choose the model and how much it s
 | --- | --- | --- |
 | [Claude](/agents/claude-code/) | `claude` | [Anthropic’s guide](https://docs.anthropic.com/en/docs/claude-code/getting-started) |
 | [Codex](/agents/codex/) | `codex` | [OpenAI’s guide](https://developers.openai.com/codex/cli/) |
-| [Gemini](/agents/antigravity/) | `agy` | [Google’s guide](https://antigravity.google/docs/cli/install/) |
+| [Antigravity](/agents/antigravity/) | `agy` | [Google’s guide](https://antigravity.google/docs/cli/install/) |
 
-Gemini chats use Antigravity, Google’s newer command-line agent. If you have Gemini CLI instead, it appears with the agents below.
+Antigravity chats run the Antigravity CLI (`agy`).
 
 The model list comes from the version you have installed, so updating the agent can bring new models.
 
@@ -24,7 +24,6 @@ Once one of these is installed, it appears under the <kbd>⋯</kbd> at the end o
 | --- | --- | --- |
 | [Cursor](/agents/cursor/) | `cursor-agent` | `curl https://cursor.com/install -fsS \| bash` |
 | [OpenCode](/agents/opencode/) | `opencode` | `brew install sst/tap/opencode` |
-| [Gemini CLI](/agents/gemini/) | `gemini` | `npm install -g @google/gemini-cli` |
 | [Devin](/agents/devin/) | `devin` | `curl -fsSL https://cli.devin.ai/install.sh \| bash` |
 | [Grok](/agents/grok/) | `grok` | `npm install -g @xai-official/grok` |
 | Goose | `goose` | `brew install block-goose-cli` |
@@ -43,7 +42,7 @@ They use the model you set in the agent itself, and their chats run on your Mac 
 
 ## Agents in a terminal
 
-Press <kbd>⌘</kbd><kbd>N</kbd>. Claude Code, Codex, Pi, Gemini, OpenCode, Cursor and Amp have buttons under the message box. The ones you used last come first, and the rest are under **More**. The Gemini button starts `agy`.
+Press <kbd>⌘</kbd><kbd>N</kbd>. Claude Code, Codex, Pi, Antigravity, OpenCode, Cursor and Amp have buttons under the message box. The ones you used last come first, and the rest are under **More**. The Antigravity button starts `agy`.
 
 For any other agent, open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type its command. Diri recognises [Aider](/agents/aider/), [Cline](/agents/cline/), Copilot, Devin, Droid, Gemini CLI, Grok, Hermes, Kilo, Kimi, Kiro, [Maki](/agents/maki/) and [Qoder](/agents/qoder/), and shows whether each is working, done or waiting for you. [Pi](/agents/pi/) shows only working and done.
 
@@ -53,7 +52,7 @@ When you quit an agent, its tab stays open as a shell in the same folder.
 
 ## What each one supports
 
-| | Claude | Codex | Gemini | Other chats |
+| | Claude | Codex | Antigravity | Other chats |
 | --- | --- | --- | --- | --- |
 | Choose the model in Diri | Yes | Yes | Yes | No |
 | Full access | Yes | Yes | Yes | Yes |
@@ -64,7 +63,7 @@ When you quit an agent, its tab stays open as a shell in the same folder.
 | Diri’s tools in chats | Yes | Yes | Yes | Yes |
 | Diri’s tools in terminals | Yes | Yes | No | OpenCode only |
 
-[Chats](/docs/chats/) explains the permission modes. In Plan, Diri refuses anything another agent asks permission for, but an agent that never asks isn’t stopped. On a remote machine, Codex and Gemini can’t stop to ask, so Ask first lets them read and change nothing.
+[Chats](/docs/chats/) explains the permission modes. In Plan, Diri refuses anything another agent asks permission for, but an agent that never asks isn’t stopped. On a remote machine, Codex and Antigravity can’t stop to ask, so Ask first lets them read and change nothing.
 
 ## If Diri can’t find an agent
 

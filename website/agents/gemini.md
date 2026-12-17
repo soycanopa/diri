@@ -1,19 +1,17 @@
 # Run Gemini CLI in parallel
 
-> Run several Gemini CLI sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+> Run several Gemini CLI sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
 
-You can use Gemini CLI in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the `gemini` you installed and the account you signed in to.
+Gemini CLI runs in a terminal in Diri, with its own interface. Diri starts the `gemini` you installed and uses the account you signed in to.
 
-Google has two command-line agents, and Diri works with both. The **Gemini** entry in the model picker, and the Gemini terminal button, run [Antigravity](/agents/antigravity/) (`agy`). **Gemini CLI** (`gemini`) is a separate entry among the other agents, and is what this page covers.
+Gemini CLI runs in a terminal. Diri recognises it there and shows whether it is working, done or waiting for you.
 
 | | |
 | --- | --- |
-| Chat in Diri | Yes, as **Gemini CLI** in the model picker |
+| Chat in Diri | No. Run it in a terminal |
 | Command Diri looks for | `gemini` |
 | Status in a terminal | Working, done, and when it needs you |
-| Models | The one set in Gemini CLI itself |
-| Permission modes | Full access and Plan. Auto works the same as Full access, and Ask first works the same as Plan |
-| Can start other agents | Yes, from a chat |
+| Can start other agents | No. Another agent can start a terminal for you and run it there |
 | Remote machines | Terminals only |
 
 ## Set up
@@ -31,21 +29,9 @@ Diri finds Gemini CLI by itself. There is nothing to turn on.
 
 ## Start Gemini CLI
 
-### In a chat
-
-Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Gemini CLI** in the model picker, under the **⋯** at the end of the list. It appears there once `gemini` is installed. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
-
 ### In a terminal
 
-The Gemini button starts `agy`. To use Gemini CLI in a terminal, open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type `gemini`.
-
-## Let it start others
-
-Gemini CLI chats can open more sessions, wait for them and read their answers. Ask in plain words:
-
-> Split this into three parts. Make a worktree for each and start an agent in it. Wait for them, then tell me what changed.
-
-The new sessions sit under the one that started them in the sidebar. [MCP server](/docs/mcp/) lists what else agents can do.
+Open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type `gemini`. Diri recognises Gemini CLI and shows its status in the sidebar.
 
 ## Questions
 
@@ -63,7 +49,7 @@ Yes. Start as many sessions as you like. Give each its own worktree when they ch
 
 ### Can Gemini CLI run on another machine?
 
-In a terminal, yes, on any machine you can reach over SSH with Gemini CLI installed. Chats with Gemini CLI run on your Mac only. See [Remote hosts](/docs/remote-hosts/).
+In a terminal, yes, on any machine you can reach over SSH with Gemini CLI installed. See [Remote hosts](/docs/remote-hosts/).
 
 ## Other agents
 

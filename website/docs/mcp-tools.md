@@ -12,7 +12,7 @@ Opens a session: a chat, an agent in a terminal, a plain terminal, a browser pag
 
 | Argument | Type | Notes |
 | --- | --- | --- |
-| `kind` | `chat`, `claude`, `codex`, `gemini`, `agy`, `pi`, `opencode`, `cursor`, `amp`, `terminal`, `shell`, `browser`, `note` | Session kind (defaults to chat). |
+| `kind` | `chat`, `claude`, `codex`, `antigravity`, `agy`, `pi`, `opencode`, `cursor`, `amp`, `terminal`, `shell`, `browser`, `note` | Session kind (defaults to chat). |
 | `url` | string | Initial URL when kind is browser. |
 | `note_id` | string | Existing note ID to open when kind is note. |
 | `model_id` | string | Model ID or a name such as `@Opus` or `@Codex`. |
@@ -166,7 +166,7 @@ Puts a session beside the one you are looking at, on the left, right or bottom. 
 | `direction` | `left`, `right`, `bottom` | **Required.** Side of the workspace to place the split pane. |
 | `session_id` | string | Existing session ID to place in the split pane. |
 | `target_session_id` | string | Anchor session ID to split alongside (defaults to active/caller session). |
-| `kind` | `chat`, `claude`, `codex`, `gemini`, `agy`, `pi`, `opencode`, `cursor`, `amp`, `terminal`, `shell` | Kind of new session to open if session_id is omitted. |
+| `kind` | `chat`, `claude`, `codex`, `antigravity`, `agy`, `pi`, `opencode`, `cursor`, `amp`, `terminal`, `shell` | Kind of new session to open if session_id is omitted. |
 | `model_id` | string | Model ID or a name such as `@Opus` for a newly opened split session. |
 | `cwd` | string | Working directory for a newly opened split session. |
 | `prompt` | string | Initial prompt for a newly opened split session. |

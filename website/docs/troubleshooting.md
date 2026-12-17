@@ -16,7 +16,7 @@
 
 ### An agent changes files without asking
 
-**Auto** only asks before risky actions with Claude. With other agents it doesn't ask. For Codex and Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
+**Auto** only asks before risky actions with Claude. With other agents it doesn't ask. For Codex and Antigravity, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
 
 ## Terminals
 
@@ -41,7 +41,7 @@
 | **devbox is offline · Reconnecting…** | Wait. Your session keeps running there. Check that the machine is on and your network works. |
 | **This session ended on devbox** | The program ended or the machine restarted. Click **Start again**. |
 | **Not on devbox** | Diri found no copy of this repository there. Clone it in your home folder on that machine. |
-| An agent **runs on this Mac only** | Chats on remote machines work with Claude, Codex and Gemini. Run the other agent in a terminal there. |
+| An agent **runs on this Mac only** | Chats on remote machines work with Claude, Codex and Antigravity. Run the other agent in a terminal there. |
 | A system **is not supported** | Use Linux on x86_64 or arm64, or a Mac with Apple silicon. |
 
 ## iPhone

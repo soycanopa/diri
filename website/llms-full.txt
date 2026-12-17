@@ -9,7 +9,7 @@ Source: https://diri.sh/docs/
 
 > How to install Diri, run coding agents side by side on Mac, Linux or Windows, review what they change, and answer them from your iPhone.
 
-Diri runs the real Claude Code, Codex, Gemini and other coding agents side by side, on your own accounts. Talk to them in a chat or in their own terminal programs. The sidebar shows who is working, who is done and who needs you.
+Diri runs the real Claude Code, Codex, Antigravity and other coding agents side by side, on your own accounts. Talk to them in a chat or in their own terminal programs. The sidebar shows who is working, who is done and who needs you.
 
 ## Start here
 
@@ -193,7 +193,7 @@ The session appears in the sidebar under its project, and the agent's steps and 
 
 ## Decide how much it may do
 
-The permissions control in the box sets what the agent does without asking. New chats start in **Auto**, where Claude asks only before risky actions. Other agents run everything in **Auto**, so choose **Ask first** for Codex or Gemini if you want to approve edits and commands.
+The permissions control in the box sets what the agent does without asking. New chats start in **Auto**, where Claude asks only before risky actions. Other agents run everything in **Auto**, so choose **Ask first** for Codex or Antigravity if you want to approve edits and commands.
 
 When an agent wants approval, a card appears above the box. Press <kbd>Return</kbd> to allow it once or <kbd>Esc</kbd> to deny it. See [Chats](/docs/chats/).
 
@@ -352,7 +352,7 @@ The small meter beside the button shows how full the conversation's context is.
 | --- | --- |
 | **Full access** | Runs everything without asking |
 | **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as **Full access** |
-| **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini |
+| **Ask first** | Asks before edits and commands. Works with Claude, Codex and Antigravity |
 | **Plan** | Reads and plans, changes nothing |
 
 New chats start in **Auto**. To change that for one project, open the permissions menu and choose **Use for new chats in** your project. To change it everywhere, use **New chats start in** in Settings › General.
@@ -381,7 +381,7 @@ You can keep writing during a run. By default your message waits just above the 
 - <kbd>⇧</kbd><kbd>⌘</kbd><kbd>Return</kbd> sends the oldest waiting message now.
 - <kbd>⌥</kbd><kbd>↑</kbd> in an empty box takes the last waiting message back to edit.
 
-To always send straight away, set **Follow-up messages** to **Send now** in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Gemini and OpenCode accept messages during a run. With other agents the message waits, and **Send first** puts it ahead of the others.
+To always send straight away, set **Follow-up messages** to **Send now** in Settings › General. <kbd>⌘</kbd><kbd>Return</kbd> then makes one message wait. Claude, Codex, Antigravity and OpenCode accept messages during a run. With other agents the message waits, and **Send first** puts it ahead of the others.
 
 **Stop** ends the run, including any agents you tagged.
 
@@ -966,11 +966,11 @@ Settings, then **Hosts**, shows each machine with its processor, memory, disk, s
 
 On the new session page, open the checkout menu and pick the machine under **Run on**. Diri looks for a copy of the same repository in your home folder there and uses it. If you see **Not on devbox**, clone the project on that machine first. Otherwise the session starts in the home folder.
 
-Chats there work with Claude, Codex and Gemini models. Every other agent can run there in its own terminal. For a plain terminal, find the machine in <kbd>⌘</kbd><kbd>K</kbd> and choose **New shell**.
+Chats there work with Claude, Codex and Antigravity models. Every other agent can run there in its own terminal. For a plain terminal, find the machine in <kbd>⌘</kbd><kbd>K</kbd> and choose **New shell**.
 
 Remote sessions have a small server icon in the sidebar. The sidebar's filter menu can show one machine at a time.
 
-A few things stay on your Mac: files attached to a chat, computer use, and Diri's own tools for agents. In a remote chat, Codex and Gemini can't stop to ask you, so **Ask first** lets them read but not make changes.
+A few things stay on your Mac: files attached to a chat, computer use, and Diri's own tools for agents. In a remote chat, Codex and Antigravity can't stop to ask you, so **Ask first** lets them read but not make changes.
 
 ## When the connection drops
 
@@ -1068,7 +1068,7 @@ Source: https://diri.sh/docs/agents/
 
 > Which coding agents you can chat with in Diri, which run in a terminal, how to install each one, and what each supports.
 
-## Claude, Codex and Gemini
+## Claude, Codex and Antigravity
 
 These three have the most complete chats. You choose the model and how much it should reason, and they can stop to ask before they act.
 
@@ -1076,9 +1076,9 @@ These three have the most complete chats. You choose the model and how much it s
 | --- | --- | --- |
 | [Claude](/agents/claude-code/) | `claude` | [Anthropic’s guide](https://docs.anthropic.com/en/docs/claude-code/getting-started) |
 | [Codex](/agents/codex/) | `codex` | [OpenAI’s guide](https://developers.openai.com/codex/cli/) |
-| [Gemini](/agents/antigravity/) | `agy` | [Google’s guide](https://antigravity.google/docs/cli/install/) |
+| [Antigravity](/agents/antigravity/) | `agy` | [Google’s guide](https://antigravity.google/docs/cli/install/) |
 
-Gemini chats use Antigravity, Google’s newer command-line agent. If you have Gemini CLI instead, it appears with the agents below.
+Antigravity chats run the Antigravity CLI (`agy`).
 
 The model list comes from the version you have installed, so updating the agent can bring new models.
 
@@ -1090,7 +1090,6 @@ Once one of these is installed, it appears under the <kbd>⋯</kbd> at the end o
 | --- | --- | --- |
 | [Cursor](/agents/cursor/) | `cursor-agent` | `curl https://cursor.com/install -fsS \| bash` |
 | [OpenCode](/agents/opencode/) | `opencode` | `brew install sst/tap/opencode` |
-| [Gemini CLI](/agents/gemini/) | `gemini` | `npm install -g @google/gemini-cli` |
 | [Devin](/agents/devin/) | `devin` | `curl -fsSL https://cli.devin.ai/install.sh \| bash` |
 | [Grok](/agents/grok/) | `grok` | `npm install -g @xai-official/grok` |
 | Goose | `goose` | `brew install block-goose-cli` |
@@ -1109,7 +1108,7 @@ They use the model you set in the agent itself, and their chats run on your Mac 
 
 ## Agents in a terminal
 
-Press <kbd>⌘</kbd><kbd>N</kbd>. Claude Code, Codex, Pi, Gemini, OpenCode, Cursor and Amp have buttons under the message box. The ones you used last come first, and the rest are under **More**. The Gemini button starts `agy`.
+Press <kbd>⌘</kbd><kbd>N</kbd>. Claude Code, Codex, Pi, Antigravity, OpenCode, Cursor and Amp have buttons under the message box. The ones you used last come first, and the rest are under **More**. The Antigravity button starts `agy`.
 
 For any other agent, open a terminal with <kbd>⌘</kbd><kbd>J</kbd> and type its command. Diri recognises [Aider](/agents/aider/), [Cline](/agents/cline/), Copilot, Devin, Droid, Gemini CLI, Grok, Hermes, Kilo, Kimi, Kiro, [Maki](/agents/maki/) and [Qoder](/agents/qoder/), and shows whether each is working, done or waiting for you. [Pi](/agents/pi/) shows only working and done.
 
@@ -1119,7 +1118,7 @@ When you quit an agent, its tab stays open as a shell in the same folder.
 
 ## What each one supports
 
-| | Claude | Codex | Gemini | Other chats |
+| | Claude | Codex | Antigravity | Other chats |
 | --- | --- | --- | --- | --- |
 | Choose the model in Diri | Yes | Yes | Yes | No |
 | Full access | Yes | Yes | Yes | Yes |
@@ -1130,7 +1129,7 @@ When you quit an agent, its tab stays open as a shell in the same folder.
 | Diri’s tools in chats | Yes | Yes | Yes | Yes |
 | Diri’s tools in terminals | Yes | Yes | No | OpenCode only |
 
-[Chats](/docs/chats/) explains the permission modes. In Plan, Diri refuses anything another agent asks permission for, but an agent that never asks isn’t stopped. On a remote machine, Codex and Gemini can’t stop to ask, so Ask first lets them read and change nothing.
+[Chats](/docs/chats/) explains the permission modes. In Plan, Diri refuses anything another agent asks permission for, but an agent that never asks isn’t stopped. On a remote machine, Codex and Antigravity can’t stop to ask, so Ask first lets them read and change nothing.
 
 ## If Diri can’t find an agent
 
@@ -1161,7 +1160,7 @@ Use plain words. The agent picks the tools.
 
 > Start a Codex session to fix the failing tests in storefront. Tell me when it’s done.
 
-> Ask Gemini to check this plan, then fix what it finds.
+> Ask Antigravity to check this plan, then fix what it finds.
 
 > Open localhost:3000 beside this chat.
 
@@ -1234,7 +1233,7 @@ Opens a session: a chat, an agent in a terminal, a plain terminal, a browser pag
 
 | Argument | Type | Notes |
 | --- | --- | --- |
-| `kind` | `chat`, `claude`, `codex`, `gemini`, `agy`, `pi`, `opencode`, `cursor`, `amp`, `terminal`, `shell`, `browser`, `note` | Session kind (defaults to chat). |
+| `kind` | `chat`, `claude`, `codex`, `antigravity`, `agy`, `pi`, `opencode`, `cursor`, `amp`, `terminal`, `shell`, `browser`, `note` | Session kind (defaults to chat). |
 | `url` | string | Initial URL when kind is browser. |
 | `note_id` | string | Existing note ID to open when kind is note. |
 | `model_id` | string | Model ID or a name such as `@Opus` or `@Codex`. |
@@ -1388,7 +1387,7 @@ Puts a session beside the one you are looking at, on the left, right or bottom. 
 | `direction` | `left`, `right`, `bottom` | **Required.** Side of the workspace to place the split pane. |
 | `session_id` | string | Existing session ID to place in the split pane. |
 | `target_session_id` | string | Anchor session ID to split alongside (defaults to active/caller session). |
-| `kind` | `chat`, `claude`, `codex`, `gemini`, `agy`, `pi`, `opencode`, `cursor`, `amp`, `terminal`, `shell` | Kind of new session to open if session_id is omitted. |
+| `kind` | `chat`, `claude`, `codex`, `antigravity`, `agy`, `pi`, `opencode`, `cursor`, `amp`, `terminal`, `shell` | Kind of new session to open if session_id is omitted. |
 | `model_id` | string | Model ID or a name such as `@Opus` for a newly opened split session. |
 | `cwd` | string | Working directory for a newly opened split session. |
 | `prompt` | string | Initial prompt for a newly opened split session. |
@@ -1639,14 +1638,14 @@ Diri has no account. Each agent uses its own sign-in, and you pay its provider a
 
 ## Choose which providers show
 
-Open **Settings › Providers** to see the agents available on this Mac, such as Claude Code, Codex, Gemini and the other agents you installed. Switch a provider off to keep all of its models out of the model picker. Click a provider to see its models, search them, and switch off just the ones you don’t want to see. Switched-off providers and models stay installed and signed in; switch them back on to show them again.
+Open **Settings › Providers** to see the agents available on this Mac, such as Claude Code, Codex, Antigravity and the other agents you installed. Switch a provider off to keep all of its models out of the model picker. Click a provider to see its models, search them, and switch off just the ones you don’t want to see. Switched-off providers and models stay installed and signed in; switch them back on to show them again.
 
 ## Add another account
 
-You can keep several Claude Code, Codex, Gemini and Grok accounts, for example one for work and one of your own.
+You can keep several Claude Code, Codex, Antigravity and Grok accounts, for example one for work and one of your own.
 
 1. Press <kbd>⌘</kbd><kbd>,</kbd> and open **Accounts**.
-2. Click **Add Claude Code account**, **Add Codex account**, **Add Gemini account** or **Add Grok account**. A terminal opens with the agent’s own sign-in.
+2. Click **Add Claude Code account**, **Add Codex account**, **Add Antigravity account** or **Add Grok account**. A terminal opens with the agent’s own sign-in.
 3. Finish signing in. The account appears in the list with its email address.
 
 The account you already had stays in the list. Other agents have one account, which you manage in the agent itself.
@@ -1683,7 +1682,7 @@ Click the cost at the bottom left of the sidebar. It shows how much of each limi
 > [!NOTE]
 > The cost is an estimate at the price each provider charges for API use. If you pay for a subscription, it isn’t what you will be billed.
 
-Diri counts Claude Code, Codex, Gemini, Pi and OpenCode from the logs they keep on your Mac, so sessions you ran outside Diri are included. Sessions on remote machines are not. Prices come from a public list that Diri updates at most once a day. A model without a listed price shows **—** for the cost, and its tokens are still counted.
+Diri counts Claude Code, Codex, Antigravity, Pi and OpenCode from the logs they keep on your Mac, so sessions you ran outside Diri are included. Sessions on remote machines are not. Prices come from a public list that Diri updates at most once a day. A model without a listed price shows **—** for the cost, and its tokens are still counted.
 
 
 ---
@@ -1728,14 +1727,14 @@ An agent runs as you, with your files and your network. You choose how much it d
 | Access | What happens |
 | --- | --- |
 | **Auto** | Asks only before risky actions. Works with Claude. With other agents it is the same as Full access. |
-| **Ask first** | Asks before edits and commands. Works with Claude, Codex and Gemini. |
+| **Ask first** | Asks before edits and commands. Works with Claude, Codex and Antigravity. |
 | **Full access** | Runs everything without asking. |
 | **Plan** | Reads and plans, changes nothing. |
 
 When an agent asks, you can refuse, allow it once, or always allow that kind of action in this project. A request nobody answers within an hour is refused. Settings, then **General**, lists what you have always allowed, so you can remove it.
 
 > [!WARNING]
-> Auto is the default. If you use Codex or Gemini and want to be asked, choose **Ask first**.
+> Auto is the default. If you use Codex or Antigravity and want to be asked, choose **Ask first**.
 
 An agent in its own terminal follows that agent's permission settings.
 
@@ -1788,7 +1787,7 @@ Source: https://diri.sh/docs/troubleshooting/
 
 ### An agent changes files without asking
 
-**Auto** only asks before risky actions with Claude. With other agents it doesn't ask. For Codex and Gemini, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
+**Auto** only asks before risky actions with Claude. With other agents it doesn't ask. For Codex and Antigravity, choose **Ask first** next to the message box. See [Privacy and security](/docs/security/).
 
 ## Terminals
 
@@ -1813,7 +1812,7 @@ Source: https://diri.sh/docs/troubleshooting/
 | **devbox is offline · Reconnecting…** | Wait. Your session keeps running there. Check that the machine is on and your network works. |
 | **This session ended on devbox** | The program ended or the machine restarted. Click **Start again**. |
 | **Not on devbox** | Diri found no copy of this repository there. Clone it in your home folder on that machine. |
-| An agent **runs on this Mac only** | Chats on remote machines work with Claude, Codex and Gemini. Run the other agent in a terminal there. |
+| An agent **runs on this Mac only** | Chats on remote machines work with Claude, Codex and Antigravity. Run the other agent in a terminal there. |
 | A system **is not supported** | Use Linux on x86_64 or arm64, or a Mac with Apple silicon. |
 
 ## iPhone

@@ -1,6 +1,6 @@
 # Diri
 
-> Diri is a native app for Mac, Linux and Windows that runs the real coding agent CLIs (Claude Code, Codex, Gemini, Cursor and others) on your own accounts, in chats and terminals, with an iPhone app to answer them away from the desk. It has branches, notes, schedules, computer use, SSH hosts, and an MCP server that lets agents start and message other agents. Free and open source (AGPL-3.0).
+> Diri is a native app for Mac, Linux and Windows that runs the real coding agent CLIs (Claude Code, Codex, Antigravity, Cursor and others) on your own accounts, in chats and terminals, with an iPhone app to answer them away from the desk. It has branches, notes, schedules, computer use, SSH hosts, and an MCP server that lets agents start and message other agents. Free and open source (AGPL-3.0).
 
 Each page is available as Markdown at the URL below. The docs are concatenated in https://diri.sh/llms-full.txt. A read-only docs MCP server is at https://diri.sh/mcp.
 
@@ -63,7 +63,7 @@ Docs for the previous version.
 - [Run Codex in parallel](https://diri.sh/agents/codex.md): Run several Codex sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 - [Run Cursor in parallel](https://diri.sh/agents/cursor.md): Run several Cursor sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 - [Run Antigravity in parallel](https://diri.sh/agents/antigravity.md): Run several Antigravity sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
-- [Run Gemini CLI in parallel](https://diri.sh/agents/gemini.md): Run several Gemini CLI sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
+- [Run Gemini CLI in parallel](https://diri.sh/agents/gemini.md): Run several Gemini CLI sessions side by side in Diri, in terminals. How to install it, start it, and see when one needs you.
 - [Run OpenCode in parallel](https://diri.sh/agents/opencode.md): Run several OpenCode sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 - [Run Copilot CLI in parallel](https://diri.sh/agents/copilot.md): Run several Copilot CLI sessions side by side in Diri, as chats or in terminals. How to install it, start it, and see when one needs you.
 - [Run Pi in parallel](https://diri.sh/agents/pi.md): Run several Pi sessions side by side in Diri, in terminals. How to install it, start it, and see when one is done.

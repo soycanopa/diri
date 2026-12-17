@@ -4,11 +4,11 @@
 
 You can use Antigravity in Diri in two ways: as a chat, or in a terminal with its own interface. Both run the `agy` you installed and the account you signed in to.
 
-Antigravity is Google's command-line agent. Diri uses it for Gemini chats, so it appears under the name Gemini in the app.
+Antigravity is Google's command-line agent. Diri runs `agy` for Antigravity chats and for the Antigravity terminal button.
 
 | | |
 | --- | --- |
-| Chat in Diri | Yes, as **Gemini** in the model picker |
+| Chat in Diri | Yes, as **Antigravity** in the model picker |
 | Command Diri looks for | `agy` |
 | Status in a terminal | Working, done, and when it needs you |
 | Models | The ones your installed version offers, with a reasoning setting where the model has one |
@@ -28,15 +28,15 @@ Diri finds Antigravity by itself. There is nothing to turn on.
 
 ### In a chat
 
-Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Gemini** in the model picker. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
+Press <kbd>⌘</kbd><kbd>N</kbd>, pick a project, and choose **Antigravity** in the model picker. Type what you want done and press <kbd>↩</kbd>. Choose **New worktree** first if it should work on its own copy of the project.
 
 ### In a terminal
 
-Press <kbd>⌘</kbd><kbd>N</kbd> and click **Gemini** under the message box. If you don’t see it, look under **More**.
+Press <kbd>⌘</kbd><kbd>N</kbd> and click **Antigravity** under the message box. If you don’t see it, look under **More**.
 
 ## Let it start others
 
-Gemini chats can open more sessions, wait for them and read their answers. Ask in plain words:
+Antigravity chats can open more sessions, wait for them and read their answers. Ask in plain words:
 
 > Split this into three parts. Make a worktree for each and start an agent in it. Wait for them, then tell me what changed.
 
