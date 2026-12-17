@@ -935,7 +935,7 @@ class Handler(BaseHTTPRequestHandler):
             "providers": [
                 {"id": "claude", "name": "Claude", "costUsd": 3.48, "tokens": 980_000, "turns": 24},
                 {"id": "codex", "name": "Codex", "costUsd": 0.92, "tokens": 310_000, "turns": 9},
-                {"id": "gemini", "name": "Gemini", "costUsd": 0.22, "tokens": 90_000, "turns": 3},
+                {"id": "gemini", "name": "Antigravity", "costUsd": 0.22, "tokens": 90_000, "turns": 3},
             ],
             "models": [
                 {"name": "claude-opus-4-6", "provider": "claude", "costUsd": 2.94, "tokens": 740_000, "turns": 17},

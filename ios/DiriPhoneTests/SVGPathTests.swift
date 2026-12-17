@@ -8,7 +8,7 @@ import XCTest
 final class SVGPathTests: XCTestCase {
     func testEveryBrandMarkParsesToARealShape() {
         for kind in BrandMarkKind.allCases {
-            let path = SVGPath.cgPath(from: kind.pathData, size: 24)
+            let path = SVGPath.cgPath(from: kind.pathData, viewBox: kind.box, size: 24)
             XCTAssertFalse(path.isEmpty, "\(kind.label) parsed to an empty path")
 
             let box = path.boundingBox
@@ -32,7 +32,7 @@ final class SVGPathTests: XCTestCase {
     /// need endpoint→centre conversion rather than a plain `addArc`.
     func testArcCommandsProduceCurvedGeometry() {
         for kind in [BrandMarkKind.openAI, .cursor] {
-            let path = SVGPath.cgPath(from: kind.pathData, size: 24)
+            let path = SVGPath.cgPath(from: kind.pathData, viewBox: kind.box, size: 24)
             var elements = 0
             var curves = 0
             path.applyWithBlock { pointer in

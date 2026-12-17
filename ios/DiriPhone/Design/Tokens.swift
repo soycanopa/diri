@@ -46,7 +46,7 @@ extension Tokens {
         static let genericWorking = Color(f32: 0.541, 0.561, 0.596)
 
         static let clay = Color(f32: 0.851, 0.467, 0.341)
-        static let geminiBlue = Color(f32: 0.306, 0.510, 0.933)
+        static let antigravityBlue = Color(f32: 0.192, 0.525, 1.0)
     }
 
     /// `Fill` — row backgrounds, expressed as opacities on `primary`.

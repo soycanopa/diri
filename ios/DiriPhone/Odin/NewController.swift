@@ -504,7 +504,7 @@ private extension AgentKind {
         switch id {
         case "claude-code": "Claude Code"
         case "codex": "Codex"
-        case "gemini": "Gemini"
+        case "gemini": "Antigravity"
         case "pi": "Pi"
         case "opencode": "OpenCode"
         case "cursor": "Cursor"

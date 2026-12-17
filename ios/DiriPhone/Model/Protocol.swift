@@ -19,7 +19,7 @@ struct AgentKind: Codable, Hashable, Sendable {
     static let claudeCode = AgentKind(id: "claude-code", command: nil)
     static let codex = AgentKind(id: "codex", command: nil)
     static let cursor = AgentKind(id: "cursor", command: nil)
-    static let gemini = AgentKind(id: "gemini", command: nil)
+    static let antigravity = AgentKind(id: "gemini", command: nil)
     static let shell = AgentKind(id: "shell", command: nil)
     static let note = AgentKind(id: "note", command: nil)
     static let unknown = AgentKind(id: "unknown", command: nil)
@@ -95,7 +95,7 @@ struct AgentKind: Codable, Hashable, Sendable {
         case "claude-code": .claude
         case "codex": .openAI
         case "cursor": .cursor
-        case "gemini": .gemini
+        case "gemini": .antigravity
         default: nil
         }
     }
@@ -104,6 +104,7 @@ struct AgentKind: Codable, Hashable, Sendable {
     var displayName: String {
         switch id {
         case "claude-code": "claude"
+        case "gemini": "antigravity"
         case "generic": command.map { String($0.prefix(24)) } ?? "generic"
         default: id
         }

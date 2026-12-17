@@ -38,7 +38,7 @@ final class ProtocolTests: XCTestCase {
     /// The id is what `/api/spawn` echoes back, so a kind that cannot survive a
     /// round trip would start the wrong agent.
     func testAgentKindRoundTrips() throws {
-        for kind in [AgentKind.claudeCode, .codex, .cursor, .gemini, .shell,
+        for kind in [AgentKind.claudeCode, .codex, .cursor, .antigravity, .shell,
                      AgentKind(id: "amp"), AgentKind(id: "generic", command: "htop")]
         {
             let data = try JSONEncoder().encode(kind)
@@ -52,7 +52,7 @@ final class ProtocolTests: XCTestCase {
         XCTAssertEqual(AgentKind.claudeCode.brandMark, .claude)
         XCTAssertEqual(AgentKind.codex.brandMark, .openAI)
         XCTAssertEqual(AgentKind.cursor.brandMark, .cursor)
-        XCTAssertEqual(AgentKind.gemini.brandMark, .gemini)
+        XCTAssertEqual(AgentKind.antigravity.brandMark, .antigravity)
         XCTAssertNil(AgentKind.shell.brandMark, "shell draws a caret, not a logo")
     }
 

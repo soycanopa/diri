@@ -10,7 +10,7 @@ import Foundation
 ///
 /// Supports the full command set the bundled marks use — `M L H V C S Q T A Z`
 /// in both cases — because `OPENAI_PATH` and `CURSOR_PATH` contain elliptical
-/// arcs and `GEMINI_PATH` contains quadratics.
+/// arcs and `ANTIGRAVITY_PATH` is a plain curve.
 enum SVGPath {
     /// Builds a `CGPath` in the source view box, scaled to fit `size` and
     /// centred. Returns an empty path if the data cannot be parsed, which

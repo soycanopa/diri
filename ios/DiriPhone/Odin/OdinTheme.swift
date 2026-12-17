@@ -56,7 +56,7 @@ enum Odin {
         static let type = ink(0x1A6BB8, 0x85C7F7)
         static let link = ink(0x1F70DB, 0x75B8FC)
         static let claude = UIColor(red: 0.85, green: 0.47, blue: 0.34, alpha: 1)
-        static let gemini = UIColor(red: 0.31, green: 0.56, blue: 0.98, alpha: 1)
+        static let antigravity = UIColor(red: 0.192, green: 0.525, blue: 1.0, alpha: 1)
     }
 
     private static func ink(_ light: UInt32, _ dark: UInt32) -> UIColor {
@@ -120,7 +120,7 @@ extension OdinLogo {
     var tint: UIColor {
         switch self {
         case .claude: Odin.Ink.claude
-        case .gemini: Odin.Ink.gemini
+        case .antigravity: Odin.Ink.antigravity
         default: Odin.Ink.text
         }
     }
@@ -129,7 +129,7 @@ extension OdinLogo {
         switch kind {
         case "claude-code", "claude": self = .claude
         case "codex", "openai": self = .openAI
-        case "gemini": self = .gemini
+        case "gemini": self = .antigravity
         case "opencode": self = .openCode
         default: return nil
         }

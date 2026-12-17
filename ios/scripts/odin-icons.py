@@ -16,7 +16,7 @@ ICONS = {
     "folder": 22, "dots": 23, "branch": 24, "pin": 26, "refresh": 30, "chevronRight": 32, "edit": 33, "lightbulb": 34,
     "alert": 35, "microphone": 36, "arrowDown": 38, "clock": 60, "alarm": 61, "undo": 63, "filter": 64, "book": 85,
 }
-LOGOS = {"claude": 0, "openAI": 1, "gemini": 3, "openCode": 4}
+LOGOS = {"claude": 0, "openAI": 1, "antigravity": 3, "openCode": 4}
 
 
 def cases(source, name):
