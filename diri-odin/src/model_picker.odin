@@ -134,7 +134,7 @@ picker_apply_effort :: proc(spec: Model_Spec, e: Effort_Level) {
 	if g_picker.scoped {
 		g_picker.local_effort = e
 	} else {
-		effort_select(spec.provider, e)
+		effort_select_for_spec(spec, e)
 	}
 }
 
@@ -260,7 +260,13 @@ picker_highlight_selected :: proc(cat: []Model_Spec, sel_id: string) {
 		if p.at >= 0 do break
 		if r.kind == .Model && cat[r.mi].id == sel_id do p.at = k
 		if r.kind == .Sub && cat[r.mi].id == base && r.sub.id == sub do p.at = k
-		if r.kind == .Cli_Default && model_cli_default_id(r.prov) == sel_id do p.at = k
+		if r.kind == .Cli_Default {
+			if r.prov == .Acp {
+				if r.mi >= 0 && r.mi < len(cat) && cat[r.mi].id == sel_id do p.at = k
+			} else if model_cli_default_id(r.prov) == sel_id {
+				p.at = k
+			}
+		}
 	}
 	if p.at < 0 do p.at = picker_next(cat, -1, 1)
 	p.reveal = true
@@ -430,10 +436,10 @@ picker_favorite_row :: proc(cat: []Model_Spec, id: string) -> (r: Picker_Row, ok
 	if mi < 0 do return
 	m := cat[mi]
 	if m.provider == .Acp {
-		if !agent_defaults_acp_enabled(m.id) do return
-	} else {
-		if !agent_defaults_enabled(m.provider) || !agent_defaults_model_enabled(m.id) do return
+		// A bare agent ID is its Default entry, not a real model: never a favorite row.
+		return
 	}
+	if !agent_defaults_enabled(m.provider) || !agent_defaults_model_enabled(m.id) do return
 	return Picker_Row{kind = .Model, mi = mi}, true
 }
 
@@ -481,19 +487,16 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []P
 	prov, is_prov := tab.prov, tab.kind == .Provider
 	if is_prov {
 		if !agent_defaults_enabled(prov) do return out[:]
+		default_id := model_cli_default_id(prov)
+		default_tag := model_default_row_tag(default_id)
 		if len(q) > 0 {
 			hits := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
-			has := false
 			for m, i in cat {
 				if m.provider != prov || !agent_defaults_model_enabled(m.id) do continue
-				has = true
 				if sc, mask := picker_score(q, m.label, provider_name(m.provider), m.id); sc > 0 do append(&hits, Picker_Row{kind = .Model, mi = i, mask = mask, score = sc})
 			}
-			if has {
-				ds := model_cli_default_spec(prov)
-				if sc, mask := picker_score(q, ds.label, provider_name(prov), "default", "cli", ds.id); sc > 0 {
-					append(&hits, Picker_Row{kind = .Cli_Default, prov = prov, mask = mask, score = sc})
-				}
+			if sc, mask := picker_score(q, "Default", provider_name(prov), default_tag, "default", "cli", default_id); sc > 0 {
+				append(&hits, Picker_Row{kind = .Cli_Default, prov = prov, mask = mask, score = sc})
 			}
 			// "sonnet hi" on the way to "sonnet high": the half-typed level doesn't empty the list.
 			if len(hits) == 0 {
@@ -503,6 +506,8 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []P
 			for h in hits do picker_push(&out, h, &y)
 			return out[:]
 		}
+		// The configured default sits at the top, titled "Default"; then only real models.
+		picker_push(&out, {kind = .Cli_Default, prov = prov}, &y)
 		has := false
 		for m, i in cat {
 			if m.provider != prov || !agent_defaults_model_enabled(m.id) do continue
@@ -514,13 +519,13 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []P
 		}
 		// A newer Codex is out: its models may be missing until it's updated.
 		if prov == .Codex && codex_update_row_shown() do picker_push(&out, {kind = .Update, prov = prov}, &y)
-		if has do picker_push(&out, {kind = .Cli_Default, prov = prov}, &y)
 		return out[:]
 	}
-	// One ACP agent's tab: its own models directly, plus the agent's default row.
+	// One ACP agent's tab: its own models directly, with the agent's Default row on top.
 	mi := picker_cat_index(cat, tab.agent)
 	if mi < 0 || cat[mi].provider != .Acp || !agent_defaults_acp_enabled(cat[mi].id) do return out[:]
 	m := cat[mi]
+	default_tag := model_default_row_tag(m.id)
 	if len(q) > 0 {
 		hits := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
 		for s in acp_models_for(m.id) {
@@ -530,8 +535,8 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []P
 				append(&hits, Picker_Row{kind = .Sub, mi = mi, sub = s, mask = mask, score = sc})
 			}
 		}
-		if sc, mask := picker_score(q, m.label, provider_name(.Acp), m.id); sc > 0 {
-			append(&hits, Picker_Row{kind = .Model, mi = mi, mask = mask, score = sc})
+		if sc, mask := picker_score(q, "Default", m.label, default_tag, "default", "agent", m.id); sc > 0 {
+			append(&hits, Picker_Row{kind = .Cli_Default, prov = .Acp, mi = mi, mask = mask, score = sc})
 		}
 		if len(hits) == 0 {
 			if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], tab)
@@ -540,11 +545,11 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []P
 		for h in hits do picker_push(&out, h, &y)
 		return out[:]
 	}
+	picker_push(&out, {kind = .Cli_Default, prov = .Acp, mi = mi}, &y)
 	for s in acp_models_for(m.id) {
 		if !agent_defaults_model_enabled(picker_acp_model_id(m.id, s.id)) do continue
 		picker_push(&out, {kind = .Sub, mi = mi, sub = s}, &y)
 	}
-	picker_push(&out, {kind = .Model, mi = mi}, &y)
 	return out[:]
 }
 
@@ -614,13 +619,22 @@ picker_rows_test :: proc(cat: []Model_Spec) -> []int {
 picker_footer :: proc(cat: []Model_Spec, efforts: bool) -> (spec: Model_Spec, steps: int, opts: [16]Effort_Level, toggle: bool) {
 	if !efforts do return
 	sel := picker_sel_id()
-	if i := model_index_by_id(sel); i >= 0 && i < len(cat) {
+	base_sel, sub_sel := acp_model_split(sel)
+	if prov, ok := model_cli_default_provider(sel); ok {
+		spec = model_cli_default_spec(prov)
+	} else if len(base_sel) > len(ACP_MODEL_PREFIX) && strings.has_prefix(base_sel, ACP_MODEL_PREFIX) {
+		if len(sub_sel) == 0 {
+			if s, ok_s := model_default_ui_spec(sel); ok_s {
+				spec = s
+			} else {
+				spec = model_spec_by_id(sel)
+			}
+		} else {
+			spec = model_spec_by_id(sel)
+		}
+	} else if i := model_index_by_id(sel); i >= 0 && i < len(cat) {
 		spec = cat[i]
 		if spec.provider == .Acp do spec.efforts = acp_model_efforts(spec.id)
-	} else if prov, ok := model_cli_default_provider(sel); ok {
-		spec = model_cli_default_spec(prov)
-	} else if strings.has_prefix(sel, ACP_MODEL_PREFIX) {
-		spec = model_spec_by_id(sel)
 	} else {
 		return
 	}
@@ -787,12 +801,34 @@ picker_toggle_favorite :: proc(cat: []Model_Spec, r: Picker_Row) {
 @(private = "file")
 picker_pick :: proc(cat: []Model_Spec, r: Picker_Row) -> string {
 	switch r.kind {
-	case .Model:       return cat[r.mi].id
-	case .Sub:         return strings.concatenate({cat[r.mi].id, "/", r.sub.id}, context.temp_allocator)
-	case .Cli_Default: return model_cli_default_id(r.prov)
+	case .Model: return cat[r.mi].id
+	case .Sub:   return strings.concatenate({cat[r.mi].id, "/", r.sub.id}, context.temp_allocator)
+	case .Cli_Default:
+		if r.prov == .Acp && r.mi >= 0 && r.mi < len(cat) do return cat[r.mi].id
+		return model_cli_default_id(r.prov)
 	case .Note, .Update:
 	}
 	return ""
+}
+
+@(private = "file")
+picker_row_spec :: proc(cat: []Model_Spec, r: Picker_Row) -> (Model_Spec, bool) {
+	switch r.kind {
+	case .Model:
+		spec := cat[r.mi]
+		if spec.provider == .Acp do spec.efforts = acp_model_efforts(spec.id)
+		return spec, true
+	case .Cli_Default:
+		if r.prov == .Acp && r.mi >= 0 && r.mi < len(cat) {
+			if s, ok := model_default_ui_spec(cat[r.mi].id); ok do return s, true
+			return model_spec_by_id(cat[r.mi].id), true
+		}
+		return model_cli_default_spec(r.prov), true
+	case .Sub:
+		return model_spec_by_id(picker_pick(cat, r)), true
+	case .Note, .Update:
+	}
+	return {}, false
 }
 
 // The level typed after the names ("sonnet max"), when `m` has it.
@@ -808,18 +844,9 @@ picker_typed_level :: proc(m: Model_Spec) -> (Effort_Level, bool) {
 picker_take :: proc(cat: []Model_Spec, r: Picker_Row, efforts: bool) -> string {
 	pick := picker_pick(cat, r)
 	if efforts && (r.kind == .Model || r.kind == .Cli_Default || r.kind == .Sub) {
-		spec: Model_Spec
-		switch r.kind {
-		case .Model:
-			spec = cat[r.mi]
-			if spec.provider == .Acp do spec.efforts = acp_model_efforts(spec.id)
-		case .Cli_Default:
-			spec = model_cli_default_spec(r.prov)
-		case .Sub:
-			spec = model_spec_by_id(pick)
-		case .Note, .Update:
+		if spec, ok := picker_row_spec(cat, r); ok {
+			if lv, has_lv := picker_typed_level(spec); has_lv do picker_apply_effort(spec, lv)
 		}
-		if lv, ok := picker_typed_level(spec); ok do picker_apply_effort(spec, lv)
 	}
 	return pick
 }
@@ -1186,27 +1213,41 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		}
 		draw_picker_name(dl, m.label, r.mask, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, th)
 	case .Cli_Default:
-		m := model_cli_default_spec(r.prov)
-		chosen := m.id == sel_id
-		logo := model_logo_for_provider(r.prov)
+		pick_id := picker_pick(cat, r)
+		chosen := pick_id == sel_id
+		logo: i32 = model_logo_for_provider(r.prov)
+		if r.prov == .Acp && r.mi >= 0 && r.mi < len(cat) do logo = cat[r.mi].logo_id
 		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
 		if chosen {
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)
 			right -= 20
 		}
+		spec, has_spec := picker_row_spec(cat, r)
 		tag := ""
 		strong := false
-		if lv, ok := picker_typed_level(m); ok && efforts {
-			tag, strong = effort_label(lv), true
-		} else if hot && efforts && m.efforts != {} {
-			if e := picker_cur_effort(m); e != .Default do tag = effort_label(e)
+		if has_spec {
+			if lv, ok := picker_typed_level(spec); ok && efforts {
+				tag, strong = effort_label(lv), true
+			} else if hot && efforts && model_effective_efforts(spec) != {} {
+				if e := picker_cur_effort(spec); e != .Default do tag = effort_label(e)
+			}
 		}
 		if len(tag) > 0 {
 			tw := measure_text(tag, pt - 1.5, .Regular)
 			draw_text_ellipsized(dl, tag, right - tw, rr, tw, pt - 1.5, strong ? th.text : th.text_muted, .Regular)
 			right -= tw + 10
 		}
-		draw_picker_name(dl, m.label, r.mask, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, th)
+		// The configured model, right beside the Default title.
+		sub := model_default_row_tag(pick_id)
+		if len(sub) > 0 {
+			name_w := measure_text("Default", pt, .Regular)
+			sw := min(measure_text(sub, pt - 1.5, .Regular), max(0, right - lx - name_w - 10))
+			if sw >= 20 {
+				draw_text_ellipsized(dl, sub, right - sw, rr, sw, pt - 1.5, th.text_muted, .Regular)
+				right -= sw + 10
+			}
+		}
+		draw_picker_name(dl, "Default", r.mask, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, th)
 	case .Sub:
 		name, from := acp_model_name(r.sub)
 		agent_lbl := cat[r.mi].label

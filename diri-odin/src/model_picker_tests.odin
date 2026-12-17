@@ -130,10 +130,18 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	testing.expect_value(t, g_app.beh.overlay_count, 1) // empty Favorites stays open
 	tab_click(popup(), cat, claude_tab)
 	testing.expect(t, picker_tab_eq_test(g_picker.tab, claude_tab))
-	// Star the first Claude model, then see it listed on Favorites.
+	// Star the first real Claude model, then see it listed on Favorites.
 	star_rows := picker_kinds_test(cat)
 	crypto_row: Picker_Row
-	if testing.expect(t, len(star_rows) > 0 && star_rows[0].kind == .Model) do crypto_row = star_rows[0]
+	have_star := false
+	for r in star_rows {
+		if r.kind == .Model {
+			crypto_row = r
+			have_star = true
+			break
+		}
+	}
+	if !testing.expect(t, have_star, "a Claude model row sits under Default") do return
 	star_id := cat[crypto_row.mi].id
 	vr := picker_list_vp_test(popup(), cat, true)
 	rr := picker_row_rect_test(vr, crypto_row)
@@ -349,17 +357,27 @@ test_model_picker_tabs_and_favorites_rows :: proc(t: ^testing.T) {
 		testing.expect(t, picker_tab_eq_test(tabs[4], pick_tab) && picker_tab_eq_test(tabs[5], grok_tab), "ACP agents get their own tabs")
 		testing.expect(t, tabs[5].logo == 15 && tabs[4].logo == -1, "ACP tab carries the agent logo")
 	}
-	for r in picker_rows_for(cat[:], "", claude_tab) do testing.expect(t, r.kind != .Model || cat[r.mi].provider == .Claude, "Claude tab lists Claude only")
+	claude_rows := picker_rows_for(cat[:], "", claude_tab)
+	testing.expect(t, len(claude_rows) >= 2 && claude_rows[0].kind == .Cli_Default && claude_rows[0].prov == .Claude, "Default row sits on top of a provider tab")
+	testing.expect(t, claude_rows[len(claude_rows) - 1].kind == .Model, "no Default pseudo row at the bottom")
+	for r in claude_rows do testing.expect(t, r.kind != .Model || cat[r.mi].provider == .Claude, "Claude tab lists Claude only")
 	for r in picker_rows_for(cat[:], "", codex_tab) do testing.expect(t, r.kind != .Model || cat[r.mi].provider == .Codex, "Codex tab lists Codex only")
-	// One ACP agent's tab: its own models plus the agent row.
+	// One ACP agent's tab: its Default row on top, then only its real models.
 	acp_rows := picker_rows_for(cat[:], "", pick_tab)
 	testing.expect_value(t, len(acp_rows), 3)
 	if len(acp_rows) == 3 {
-		testing.expect(t, acp_rows[0].kind == .Sub && acp_rows[0].sub.id == "alpha")
-		testing.expect(t, acp_rows[1].kind == .Sub && acp_rows[1].sub.id == "beta")
-		testing.expect(t, acp_rows[2].kind == .Model && cat[acp_rows[2].mi].id == "acp:pickfavtest")
+		testing.expect(t, acp_rows[0].kind == .Cli_Default && acp_rows[0].prov == .Acp && cat[acp_rows[0].mi].id == "acp:pickfavtest")
+		testing.expect(t, acp_rows[1].kind == .Sub && acp_rows[1].sub.id == "alpha")
+		testing.expect(t, acp_rows[2].kind == .Sub && acp_rows[2].sub.id == "beta")
 	}
 	testing.expect(t, len(picker_rows_for(cat[:], "beta", pick_tab)) == 1, "ACP tab searches its own models")
+	// No bare ACP agent IDs are offered as models.
+	for r in picker_rows_for(cat[:], "", pick_tab) do testing.expect(t, r.kind != .Model, "no pseudo-model row inside an ACP tab")
+	// The configured default model is named on the Default row and resolves from the bare agent ID.
+	agent_defaults_set_acp_model("acp:pickfavtest", "acp:pickfavtest/beta")
+	testing.expect_value(t, model_default_row_tag("acp:pickfavtest"), "PickFav Beta")
+	testing.expect_value(t, model_resolve_for_launch(Model_Spec{id = "acp:pickfavtest", provider = .Acp}).id, "acp:pickfavtest/beta")
+	agent_defaults_set_acp_model("acp:pickfavtest", "")
 	// Search stays inside the active tab.
 	testing.expect_value(t, len(picker_rows_for(cat[:], "gpt", claude_tab)), 0)
 	testing.expect(t, len(picker_rows_for(cat[:], "gpt", codex_tab)) > 0, "Codex search finds GPT there")
