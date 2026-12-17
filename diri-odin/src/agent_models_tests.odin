@@ -77,10 +77,13 @@ test_agent_models_frames :: proc(t: ^testing.T) {
 	model_picker_highlight(model_catalog_slice(), "acp:goose")
 	sc_settle(20)
 	sc_shot("02-goose")
-	sc_key(.Right) // into Goose's own models: back row, then the first of them
-	sc_key(.Down)
-	testing.expect_value(t, g_picker.at, 2)
-	testing.expect_value(t, g_picker.agent, "acp:goose")
+	// Goose has its own tab: its models are listed directly, then the agent itself.
+	goose_tab := picker_acp_tab_test(model_spec_by_id("acp:goose"))
+	testing.expect(t, picker_tab_eq_test(g_picker.tab, goose_tab), "highlighting Goose opens its tab")
+	cat := model_catalog_slice()
+	rows := picker_kinds_test(cat)
+	for r in rows do testing.expect(t, r.kind == .Sub || (r.kind == .Model && cat[r.mi].id == "acp:goose"), "Goose tab lists Goose models")
+	testing.expect_value(t, g_picker.at, len(rows) - 1)
 	typed("qwe")
 	sc_shot("03-search")
 	sc_key(.Enter)
@@ -90,7 +93,7 @@ test_agent_models_frames :: proc(t: ^testing.T) {
 	sc_shot("04-picked")
 	// It opens where the choice is; Escape clears the search first, then closes.
 	open()
-	testing.expect(t, g_picker.scroll > 0 && g_picker.agent == "acp:goose")
+	testing.expect(t, g_picker.scroll > 0 && picker_tab_eq_test(g_picker.tab, goose_tab), "opens on Goose at the choice")
 	sc_shot("05-opened-at-choice")
 	typed("nothing like it")
 	sc_shot("06-no-match")
@@ -100,10 +103,9 @@ test_agent_models_frames :: proc(t: ^testing.T) {
 	testing.expect(t, g_app.beh.overlay_count == 1 && g_picker.qn == 0)
 	sc_key(.Escape)
 	testing.expect_value(t, g_app.beh.overlay_count, 0)
-	// The agent alone, with the keyboard: back out of its models, then Enter on it.
+	// Tab cycles to the next agent/provider; highlighting Goose and Enter picks the agent itself.
 	open()
-	sc_key(.Left)
-	testing.expect_value(t, g_picker.agent, "")
+	model_picker_highlight(model_catalog_slice(), "acp:goose")
 	sc_key(.Enter)
 	testing.expect_value(t, model_selected_id(), "acp:goose")
 	g_app.dark_mode = false

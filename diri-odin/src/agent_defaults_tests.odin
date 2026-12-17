@@ -448,18 +448,21 @@ test_agent_defaults_binary_env_enable_and_diag :: proc(t: ^testing.T) {
 	cat := [3]Model_Spec{
 		{id = "claude-opus-5-5", label = "Claude Opus", provider = .Claude},
 		{id = "gpt-5.4", label = "GPT-5.4", provider = .Codex},
-		{id = "acp:opencode", label = "OpenCode", provider = .Acp},
+		{id = "acp:opencode", label = "OpenCode", provider = .Acp, logo_id = 4},
 	}
 	agent_defaults_set_enabled(.Codex, false)
 	agent_defaults_set_acp_enabled("acp:opencode", false)
-	for tab in Picker_Tab {
-		for r in picker_rows_for(cat[:], "", "", tab) {
+	tabs, n := picker_tabs_for_test(cat[:])
+	for tab in tabs[:n] {
+		for r in picker_rows_for(cat[:], "", tab) {
 			if r.kind == .Model {
 				testing.expect(t, cat[r.mi].provider != .Codex, "disabled Codex hidden from picker")
 				testing.expect(t, cat[r.mi].id != "acp:opencode", "disabled ACP hidden from picker")
 			}
 		}
 	}
+	// Disabled agents have no tab either.
+	testing.expect_value(t, n, 2)
 
 	// 5. Diagnostic probe detects missing custom binary cleanly.
 	agent_defaults_set_binary_path(.Codex, "/nonexistent/path/to/codex-bin")

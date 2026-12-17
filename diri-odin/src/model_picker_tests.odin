@@ -97,17 +97,20 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	sc_settle()
 	sc_shot("01-open")
 	testing.expect(t, popup().w == PICKER_W, "provider tabs above one provider's list")
-	testing.expect_value(t, g_picker.tab, Picker_Tab.Claude)
+	claude_tab := picker_provider_tab_test(.Claude)
+	codex_tab := picker_provider_tab_test(.Codex)
+	favorites_tab := picker_favorites_tab_test()
+	testing.expect(t, picker_tab_eq_test(g_picker.tab, claude_tab), "opens on Claude")
 	rec := picker_rows_test(cat)
 	testing.expect(t, len(rec) > 0 && cat[rec[0]].provider == .Claude, "the Claude tab lists Claude models")
 
-	// Provider tabs: only active providers plus Favorites, and each tab lists only its provider.
+	// Provider tabs: Favorites first, then active providers; each tab lists only its provider.
 	tabs, tn := picker_tabs_for_test(cat)
-	testing.expect(t, tn >= 2 && tabs[tn - 1] == .Favorites, "tab bar ends with Favorites")
+	testing.expect(t, tn >= 2 && picker_tab_eq_test(tabs[0], favorites_tab), "tab bar starts with Favorites")
 	tab_click :: proc(popup_r: Rect, cat_: []Model_Spec, tab: Picker_Tab) {
 		rects, ts, n := picker_tabs_layout_test(popup_r, cat_)
 		for i in 0 ..< n {
-			if ts[i] != tab do continue
+			if !picker_tab_eq_test(ts[i], tab) do continue
 			cx, cy := rects[i].x + rects[i].w * 0.5, rects[i].y + rects[i].h * 0.5
 			sc_frame(Event{kind = .Mouse_Move, x = cx, y = cy})
 			sc_frame(Event{kind = .Mouse_Down, x = cx, y = cy, key = Key_Code(1)})
@@ -116,17 +119,17 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 			return
 		}
 	}
-	tab_click(popup(), cat, .Codex)
+	tab_click(popup(), cat, codex_tab)
 	sc_shot("01b-codex-tab")
-	testing.expect_value(t, g_picker.tab, Picker_Tab.Codex)
+	testing.expect(t, picker_tab_eq_test(g_picker.tab, codex_tab))
 	for i in picker_rows_test(cat) do testing.expect_value(t, cat[i].provider, .Codex)
-	tab_click(popup(), cat, .Favorites)
+	tab_click(popup(), cat, favorites_tab)
 	sc_shot("01c-favorites-empty")
-	testing.expect_value(t, g_picker.tab, Picker_Tab.Favorites)
+	testing.expect(t, picker_tab_eq_test(g_picker.tab, favorites_tab))
 	testing.expect_value(t, len(picker_rows_test(cat)), 0)
 	testing.expect_value(t, g_app.beh.overlay_count, 1) // empty Favorites stays open
-	tab_click(popup(), cat, .Claude)
-	testing.expect_value(t, g_picker.tab, Picker_Tab.Claude)
+	tab_click(popup(), cat, claude_tab)
+	testing.expect(t, picker_tab_eq_test(g_picker.tab, claude_tab))
 	// Star the first Claude model, then see it listed on Favorites.
 	star_rows := picker_kinds_test(cat)
 	crypto_row: Picker_Row
@@ -141,9 +144,9 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	sc_settle(4)
 	sc_shot("01d-starred")
 	testing.expect(t, agent_defaults_model_favorite(star_id), "the star saves the model")
-	testing.expect_value(t, g_picker.tab, Picker_Tab.Claude) // starring stays on the tab
+	testing.expect(t, picker_tab_eq_test(g_picker.tab, claude_tab), "starring stays on the tab")
 	testing.expect_value(t, g_app.beh.overlay_count, 1)
-	tab_click(popup(), cat, .Favorites)
+	tab_click(popup(), cat, favorites_tab)
 	sc_shot("01e-favorites")
 	fav_rows := picker_kinds_test(cat)
 	testing.expect(t, len(fav_rows) == 1 && fav_rows[0].kind == .Model && cat[fav_rows[0].mi].id == star_id, "Favorites lists the starred model")
@@ -155,7 +158,7 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	sc_settle(4)
 	testing.expect(t, !agent_defaults_model_favorite(star_id), "the star removes the favorite")
 	testing.expect_value(t, len(picker_rows_test(cat)), 0)
-	tab_click(popup(), cat, .Claude)
+	tab_click(popup(), cat, claude_tab)
 
 	tr := model_picker_slider_rect(popup(), cat)
 	if !testing.expect(t, tr.w > 0, "Claude's levels make a slider") do return
@@ -288,7 +291,7 @@ test_model_picker_codex_update_row :: proc(t: ^testing.T) {
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_MODE_MENU, kind = .Dropdown, roving_count = i32(len(cat)), roving_index = i32(model_row_by_id(model_selected_id()))})
 	model_picker_open_reset(&g_app)
 	sc_settle(30)
-	picker_switch_tab_test(cat, .Codex)
+	picker_switch_tab_test(cat, picker_provider_tab_test(.Codex))
 	sc_settle(5)
 	k := update_row(cat)
 	if !testing.expect(t, k > 0, "the update row is listed") do return
@@ -324,46 +327,72 @@ test_model_picker_tabs_and_favorites_rows :: proc(t: ^testing.T) {
 		{id = "alpha", name = "PickFav Alpha"},
 		{id = "beta", name = "PickFav Beta"},
 	})
-	cat := [4]Model_Spec{
+	cat := [5]Model_Spec{
 		{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude},
 		{id = "gpt-5.4", label = "GPT-5.4", provider = .Codex},
 		{id = "gemini-4-neon-high", label = "Gemini 4 Neon", provider = .Antigravity},
-		{id = "acp:pickfavtest", label = "PickFav", provider = .Acp},
+		{id = "acp:pickfavtest", label = "PickFav", provider = .Acp, logo_id = -1},
+		{id = "acp:grok-build", label = "Grok", provider = .Acp, logo_id = 15},
 	}
-	// Active provider tabs, Other when an ACP agent is active, and Favorites last.
+	claude_tab := picker_provider_tab_test(.Claude)
+	codex_tab := picker_provider_tab_test(.Codex)
+	anti_tab := picker_provider_tab_test(.Antigravity)
+	fav_tab := picker_favorites_tab_test()
+	pick_tab := picker_acp_tab_test(cat[3])
+	grok_tab := picker_acp_tab_test(cat[4])
+	// Favorites first, then active providers, then one tab per active ACP agent with its logo.
 	tabs, n := picker_tabs_for_test(cat[:])
-	testing.expect(t, n == 5 && tabs[0] == .Claude && tabs[1] == .Codex && tabs[2] == .Antigravity && tabs[3] == .Other && tabs[4] == .Favorites, "tab order")
-	for r in picker_rows_for(cat[:], "", "", .Claude) do testing.expect(t, r.kind != .Model || cat[r.mi].provider == .Claude, "Claude tab lists Claude only")
-	for r in picker_rows_for(cat[:], "", "", .Codex) do testing.expect(t, r.kind != .Model || cat[r.mi].provider == .Codex, "Codex tab lists Codex only")
+	testing.expect(t, n == 6, "six tabs")
+	if n == 6 {
+		testing.expect(t, picker_tab_eq_test(tabs[0], fav_tab), "Favorites is first")
+		testing.expect(t, picker_tab_eq_test(tabs[1], claude_tab) && picker_tab_eq_test(tabs[2], codex_tab) && picker_tab_eq_test(tabs[3], anti_tab), "built-in providers follow")
+		testing.expect(t, picker_tab_eq_test(tabs[4], pick_tab) && picker_tab_eq_test(tabs[5], grok_tab), "ACP agents get their own tabs")
+		testing.expect(t, tabs[5].logo == 15 && tabs[4].logo == -1, "ACP tab carries the agent logo")
+	}
+	for r in picker_rows_for(cat[:], "", claude_tab) do testing.expect(t, r.kind != .Model || cat[r.mi].provider == .Claude, "Claude tab lists Claude only")
+	for r in picker_rows_for(cat[:], "", codex_tab) do testing.expect(t, r.kind != .Model || cat[r.mi].provider == .Codex, "Codex tab lists Codex only")
+	// One ACP agent's tab: its own models plus the agent row.
+	acp_rows := picker_rows_for(cat[:], "", pick_tab)
+	testing.expect_value(t, len(acp_rows), 3)
+	if len(acp_rows) == 3 {
+		testing.expect(t, acp_rows[0].kind == .Sub && acp_rows[0].sub.id == "alpha")
+		testing.expect(t, acp_rows[1].kind == .Sub && acp_rows[1].sub.id == "beta")
+		testing.expect(t, acp_rows[2].kind == .Model && cat[acp_rows[2].mi].id == "acp:pickfavtest")
+	}
+	testing.expect(t, len(picker_rows_for(cat[:], "beta", pick_tab)) == 1, "ACP tab searches its own models")
 	// Search stays inside the active tab.
-	testing.expect_value(t, len(picker_rows_for(cat[:], "gpt", "", .Claude)), 0)
-	testing.expect(t, len(picker_rows_for(cat[:], "gpt", "", .Codex)) > 0, "Codex search finds GPT there")
+	testing.expect_value(t, len(picker_rows_for(cat[:], "gpt", claude_tab)), 0)
+	testing.expect(t, len(picker_rows_for(cat[:], "gpt", codex_tab)) > 0, "Codex search finds GPT there")
 
-	// Disabled providers lose their tab and hide their rows.
+	// Disabled providers and ACP agents lose their tab and hide their rows.
 	agent_defaults_set_enabled(.Codex, false)
 	agent_defaults_set_acp_enabled("acp:pickfavtest", false)
 	tabs2, n2 := picker_tabs_for_test(cat[:])
-	testing.expect(t, n2 == 3 && tabs2[0] == .Claude && tabs2[1] == .Antigravity && tabs2[2] == .Favorites, "disabled providers leave the tab bar")
+	testing.expect(t, n2 == 4, "disabled tabs leave the bar")
+	if n2 == 4 {
+		testing.expect(t, picker_tab_eq_test(tabs2[0], fav_tab) && picker_tab_eq_test(tabs2[1], claude_tab) && picker_tab_eq_test(tabs2[2], anti_tab) && picker_tab_eq_test(tabs2[3], grok_tab), "remaining tab order")
+	}
+	testing.expect_value(t, len(picker_rows_for(cat[:], "", pick_tab)), 0)
 	agent_defaults_set_enabled(.Codex, true)
 	agent_defaults_set_acp_enabled("acp:pickfavtest", true)
 
 	// Favorites from a built-in provider and from inside an ACP agent, searchable.
 	agent_defaults_set_model_favorite("claude-opus-5-5", true)
 	agent_defaults_set_model_favorite("acp:pickfavtest/alpha", true)
-	favs := picker_rows_for(cat[:], "", "", .Favorites)
+	favs := picker_rows_for(cat[:], "", fav_tab)
 	testing.expect_value(t, len(favs), 2)
 	if len(favs) == 2 {
 		testing.expect(t, favs[0].kind == .Model && cat[favs[0].mi].id == "claude-opus-5-5")
 		testing.expect(t, favs[1].kind == .Sub && favs[1].sub.id == "alpha")
 	}
-	hits := picker_rows_for(cat[:], "beta", "", .Favorites)
+	hits := picker_rows_for(cat[:], "beta", fav_tab)
 	testing.expect_value(t, len(hits), 0)
-	hits2 := picker_rows_for(cat[:], "alpha", "", .Favorites)
+	hits2 := picker_rows_for(cat[:], "alpha", fav_tab)
 	testing.expect_value(t, len(hits2), 1)
 	// Hidden providers and disabled ACP models stay out of Favorites.
 	agent_defaults_set_enabled(.Claude, false)
-	favs2 := picker_rows_for(cat[:], "", "", .Favorites)
+	favs2 := picker_rows_for(cat[:], "", fav_tab)
 	testing.expect(t, len(favs2) == 1 && favs2[0].kind == .Sub && favs2[0].sub.id == "alpha", "disabled provider hidden from Favorites")
 	agent_defaults_set_model_enabled("acp:pickfavtest/alpha", false)
-	testing.expect_value(t, len(picker_rows_for(cat[:], "", "", .Favorites)), 0)
+	testing.expect_value(t, len(picker_rows_for(cat[:], "", fav_tab)), 0)
 }

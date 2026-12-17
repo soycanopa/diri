@@ -3,11 +3,10 @@ package diri
 import "core:strings"
 
 // ── Model picker ────────────────────────────────────────────────────────────
-// Tabs for the active providers (Claude, Codex, Antigravity), an Other tab for active ACP agents
-// and a Favorites tab, above the search field. Each tab lists that provider's models only; the
-// search field filters the current tab. Every model row has a star that saves it to Favorites.
-// An ACP agent with models of its own has a chevron inside Other: a click on it or → slides its
-// list in place, ← or the back row returns. Clicking the agent itself leaves the choice to the agent.
+// Icon tabs above the search field: Favorites first, then the active providers (Claude, Codex,
+// Antigravity) and one tab per active ACP agent with its own agent logo. Each tab lists only its
+// provider's or agent's models; the search field filters the current tab. Every model row has a
+// star that saves it to Favorites, and an agent's own row leaves the choice to the agent.
 //
 // Under the list, the chosen model's Intelligence slider (its reasoning levels) and, for Claude,
 // Code Mode (code_mode.odin). The footer follows the chosen model, not the pointer, so it holds still
@@ -21,8 +20,8 @@ PICKER_ROW       :: 30.0 // pitch; rows are PICKER_ROW - 2 tall
 PICKER_MAX_LIST  :: 7 * PICKER_ROW
 PICKER_SLIDER_H  :: 36.0
 PICKER_TOGGLE_H  :: 30.0
-PICKER_CHEVRON_W :: 26.0
 PICKER_STAR_W    :: 26.0
+PICKER_TABS_MAX  :: 48
 PICKER_SL_INSET  :: 4.0 // handle travel stops this far from the track's ends
 PICKER_SL_SLOP   :: 8.0 // the track takes presses this far above and below it
 
@@ -34,14 +33,20 @@ PICKER_KNOB_S   :: 0.16
 PICKER_BUBBLE_S :: 0.08
 PICKER_BUBBLE_DELAY :: 0.1
 
-Picker_Row_Kind :: enum u8 {Model, Note, Sub, Back, Update, Cli_Default} // Update: codex_update.odin; Cli_Default: agent_defaults.odin
+Picker_Row_Kind :: enum u8 {Model, Note, Sub, Update, Cli_Default} // Update: codex_update.odin; Cli_Default: agent_defaults.odin
 
-Picker_Tab :: enum u8 {
-	Claude,
-	Codex,
-	Antigravity,
-	Other, // active ACP agents
+Picker_Tab_Kind :: enum u8 {
 	Favorites,
+	Provider, // Claude, Codex, Antigravity
+	Acp,      // one active ACP agent ("acp:<agent>")
+}
+
+Picker_Tab :: struct {
+	kind:  Picker_Tab_Kind,
+	prov:  Agent_Provider, // kind .Provider
+	agent: string,         // kind .Acp: the catalog entry ID
+	label: string,         // tooltip title
+	logo:  i32,            // draw_agent_logo id, -1 = none
 }
 
 Picker_Row :: struct {
@@ -57,13 +62,12 @@ Picker_Row :: struct {
 Model_Picker :: struct {
 	query:     [48]u8,
 	qn:        int,
-	agent:     string, // "" = every model; else the agent whose models are shown (catalog memory)
 	tab:       Picker_Tab,
 	at:        int,    // highlighted row, -1 = none
 	scroll:    f32,
 	reveal:    bool,   // bring `at` into view on the next frame
 	hover:     Fluid_Hover,
-	slide:     Spring, // the list sliding in after entering or leaving an agent: 0 → 1
+	slide:     Spring, // the list sliding in after switching tabs: 0 → 1
 	slide_dir: f32,
 	open:      Spring,
 	shown:     bool, // drawn last frame; the close fades this one out
@@ -141,102 +145,110 @@ picker_cat_index :: proc(cat: []Model_Spec, id: string) -> int {
 }
 
 @(private = "file")
-picker_tab_provider :: proc(tab: Picker_Tab) -> (Agent_Provider, bool) {
-	switch tab {
-	case .Claude:      return .Claude, true
-	case .Codex:       return .Codex, true
-	case .Antigravity: return .Antigravity, true
-	case .Other, .Favorites:
-	}
-	return .Claude, false
+picker_tab_favorites :: proc() -> Picker_Tab {
+	return Picker_Tab{kind = .Favorites, logo = -1}
 }
 
 @(private = "file")
-picker_tab_for_provider :: proc(p: Agent_Provider) -> Picker_Tab {
+picker_tab_provider :: proc(p: Agent_Provider) -> Picker_Tab {
+	label := "Claude"
 	switch p {
-	case .Claude:      return .Claude
-	case .Codex:       return .Codex
-	case .Antigravity: return .Antigravity
-	case .Acp:         return .Other
+	case .Claude:      label = "Claude"
+	case .Codex:       label = "Codex"
+	case .Antigravity: label = "Antigravity"
+	case .Acp:
 	}
-	return .Claude
+	return Picker_Tab{kind = .Provider, prov = p, label = label, logo = model_logo_for_provider(p)}
 }
 
-// Tabs shown above the search: active built-in providers, Other when any ACP agent is active,
-// and Favorites always.
 @(private = "file")
-picker_tabs_for :: proc(cat: []Model_Spec) -> (tabs: [5]Picker_Tab, n: int) {
+picker_tab_acp :: proc(m: Model_Spec) -> Picker_Tab {
+	return Picker_Tab{kind = .Acp, prov = .Acp, agent = m.id, label = m.label, logo = m.logo_id}
+}
+
+@(private = "file")
+picker_tab_eq :: proc(a, b: Picker_Tab) -> bool {
+	if a.kind != b.kind do return false
+	switch a.kind {
+	case .Favorites: return true
+	case .Provider:  return a.prov == b.prov
+	case .Acp:       return a.agent == b.agent
+	}
+	return false
+}
+
+@(private = "file")
+picker_tab_is_favorites :: proc(tab: Picker_Tab) -> bool {return tab.kind == .Favorites}
+
+// Tabs shown above the search: Favorites first, then active built-in providers, then one tab
+// per active ACP agent, each with its own logo when the agent has one.
+@(private = "file")
+picker_tabs_for :: proc(cat: []Model_Spec) -> (tabs: [PICKER_TABS_MAX]Picker_Tab, n: int) {
+	tabs[n] = picker_tab_favorites()
+	n += 1
 	for p in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
-		if agent_defaults_enabled(p) {
-			tabs[n] = picker_tab_for_provider(p)
-			n += 1
-		}
-	}
-	has_acp := false
-	for m in cat {
-		if m.provider == .Acp && agent_defaults_acp_enabled(m.id) {
-			has_acp = true
-			break
-		}
-	}
-	if has_acp {
-		tabs[n] = .Other
+		if !agent_defaults_enabled(p) do continue
+		if n >= PICKER_TABS_MAX do return
+		tabs[n] = picker_tab_provider(p)
 		n += 1
 	}
-	tabs[n] = .Favorites
-	n += 1
+	for m in cat {
+		if m.provider != .Acp || !agent_defaults_acp_enabled(m.id) do continue
+		t := picker_tab_acp(m)
+		dup := false
+		for x in tabs[:n] do if picker_tab_eq(x, t) do dup = true
+		if dup || n >= PICKER_TABS_MAX do continue
+		tabs[n] = t
+		n += 1
+	}
 	return
 }
 
 @(private = "file")
 picker_tab_label :: proc(tab: Picker_Tab, loc: Locale) -> string {
-	switch tab {
-	case .Claude:      return "Claude"
-	case .Codex:       return "Codex"
-	case .Antigravity: return "Antigravity"
-	case .Other:       return tr(loc, .Picker_Other)
-	case .Favorites:   return tr(loc, .Picker_Favorites)
-	}
-	return ""
+	if picker_tab_is_favorites(tab) do return tr(loc, .Picker_Favorites)
+	return tab.label
 }
 
 @(private = "file")
 picker_tab_for_model :: proc(cat: []Model_Spec, sel_id: string) -> Picker_Tab {
 	base, _ := acp_model_split(sel_id)
-	if strings.has_prefix(base, ACP_MODEL_PREFIX) do return .Other
-	if prov, ok := model_cli_default_provider(sel_id); ok do return picker_tab_for_provider(prov)
-	if i := picker_cat_index(cat, sel_id); i >= 0 do return picker_tab_for_provider(cat[i].provider)
-	return picker_tab_for_provider(model_spec_by_id(sel_id).provider)
+	if i := picker_cat_index(cat, base); i >= 0 && cat[i].provider == .Acp do return picker_tab_acp(cat[i])
+	if strings.has_prefix(base, ACP_MODEL_PREFIX) {
+		m := model_spec_by_id(base)
+		return Picker_Tab{kind = .Acp, prov = .Acp, agent = base, label = m.label, logo = m.logo_id}
+	}
+	if prov, ok := model_cli_default_provider(sel_id); ok do return picker_tab_provider(prov)
+	if i := picker_cat_index(cat, sel_id); i >= 0 do return picker_tab_provider(cat[i].provider)
+	return picker_tab_provider(model_spec_by_id(sel_id).provider)
+}
+
+@(private = "file")
+picker_fallback_tab :: proc(tabs: [PICKER_TABS_MAX]Picker_Tab, n: int) -> Picker_Tab {
+	// Favorites is first; prefer a content tab when one exists.
+	for i in 1 ..< n do return tabs[i]
+	return n > 0 ? tabs[0] : picker_tab_favorites()
 }
 
 @(private = "file")
 picker_default_tab :: proc(cat: []Model_Spec, sel_id: string) -> Picker_Tab {
 	tabs, n := picker_tabs_for(cat)
 	want := picker_tab_for_model(cat, sel_id)
-	for t in tabs[:n] do if t == want do return want
-	return n > 0 ? tabs[0] : .Favorites
+	for t in tabs[:n] do if picker_tab_eq(t, want) do return want
+	return picker_fallback_tab(tabs, n)
 }
 
 @(private = "file")
 picker_normalize_tab :: proc(cat: []Model_Spec) {
 	p := &g_picker
 	tabs, n := picker_tabs_for(cat)
-	for t in tabs[:n] do if t == p.tab do return
-	p.tab = n > 0 ? tabs[0] : .Favorites
-	p.agent = ""
+	for t in tabs[:n] do if picker_tab_eq(t, p.tab) do return
+	p.tab = picker_fallback_tab(tabs, n)
 }
 
 @(private = "file")
 picker_locate_model :: proc(cat: []Model_Spec, sel_id: string) {
-	p := &g_picker
-	p.tab = picker_default_tab(cat, sel_id)
-	p.agent = ""
-	if p.tab == .Other {
-		base, sub := acp_model_split(sel_id)
-		if len(sub) > 0 {
-			if ai := picker_cat_index(cat, base); ai >= 0 && picker_acp_enabled_count(cat[ai].id) > 0 do p.agent = cat[ai].id
-		}
-	}
+	g_picker.tab = picker_default_tab(cat, sel_id)
 }
 
 @(private = "file")
@@ -455,32 +467,19 @@ picker_favorite_rows :: proc(cat: []Model_Spec, q: string) -> []Picker_Row {
 	return out[:]
 }
 
-picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string, tab: Picker_Tab) -> []Picker_Row {
+picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []Picker_Row {
 	out := make([dynamic]Picker_Row, 0, len(cat) + 8, context.temp_allocator)
 	y: f32 = 0
 	q, _, _ := picker_parse_query(q_in)
-	if tab == .Other && len(agent) > 0 {
-		if ai := picker_cat_index(cat, agent); ai >= 0 && cat[ai].provider == .Acp && agent_defaults_acp_enabled(cat[ai].id) {
-			picker_push(&out, {kind = .Back, mi = ai}, &y)
-			hits := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
-			for m in acp_models_for(agent) {
-				if !agent_defaults_model_enabled(picker_acp_model_id(agent, m.id)) do continue
-				name, from := acp_model_name(m)
-				if sc, mask := picker_score(q, name, from, m.id); len(q) == 0 || sc > 0 do append(&hits, Picker_Row{kind = .Sub, mi = ai, sub = m, mask = mask, score = sc})
-			}
-			if len(q) > 0 do picker_rank(hits[:])
-			for h in hits do picker_push(&out, h, &y)
-			return out[:]
-		}
-	}
-	if tab == .Favorites {
+	if picker_tab_is_favorites(tab) {
 		for r in picker_favorite_rows(cat, q) do picker_push(&out, r, &y)
 		if len(q) > 0 && len(out) == 0 {
-			if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], agent, tab)
+			if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], tab)
 		}
 		return out[:]
 	}
-	if prov, is_prov := picker_tab_provider(tab); is_prov {
+	prov, is_prov := tab.prov, tab.kind == .Provider
+	if is_prov {
 		if !agent_defaults_enabled(prov) do return out[:]
 		if len(q) > 0 {
 			hits := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
@@ -498,7 +497,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string, tab: Pic
 			}
 			// "sonnet hi" on the way to "sonnet high": the half-typed level doesn't empty the list.
 			if len(hits) == 0 {
-				if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], agent, tab)
+				if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], tab)
 			}
 			picker_rank(hits[:])
 			for h in hits do picker_push(&out, h, &y)
@@ -518,33 +517,34 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string, tab: Pic
 		if has do picker_push(&out, {kind = .Cli_Default, prov = prov}, &y)
 		return out[:]
 	}
-	// Other: active ACP agents, or one agent's own models when entered.
+	// One ACP agent's tab: its own models directly, plus the agent's default row.
+	mi := picker_cat_index(cat, tab.agent)
+	if mi < 0 || cat[mi].provider != .Acp || !agent_defaults_acp_enabled(cat[mi].id) do return out[:]
+	m := cat[mi]
 	if len(q) > 0 {
 		hits := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
-		for m, i in cat {
-			if m.provider != .Acp || !agent_defaults_acp_enabled(m.id) do continue
-			if sc, mask := picker_score(q, m.label, provider_name(.Acp), m.id); sc > 0 {
-				append(&hits, Picker_Row{kind = .Model, mi = i, mask = mask, score = sc})
-			}
-			for s in acp_models_for(m.id) {
-				if !agent_defaults_model_enabled(picker_acp_model_id(m.id, s.id)) do continue
-				name, from := acp_model_name(s)
-				if sc, mask := picker_score(q, name, m.label, from, s.id); sc > 0 {
-					append(&hits, Picker_Row{kind = .Sub, mi = i, sub = s, mask = mask, score = sc})
-				}
+		for s in acp_models_for(m.id) {
+			if !agent_defaults_model_enabled(picker_acp_model_id(m.id, s.id)) do continue
+			name, from := acp_model_name(s)
+			if sc, mask := picker_score(q, name, m.label, from, s.id); sc > 0 {
+				append(&hits, Picker_Row{kind = .Sub, mi = mi, sub = s, mask = mask, score = sc})
 			}
 		}
+		if sc, mask := picker_score(q, m.label, provider_name(.Acp), m.id); sc > 0 {
+			append(&hits, Picker_Row{kind = .Model, mi = mi, mask = mask, score = sc})
+		}
 		if len(hits) == 0 {
-			if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], agent, tab)
+			if i := strings.last_index_byte(q, ' '); i > 0 && picker_level_prefix(q[i + 1:]) do return picker_rows_for(cat, q[:i], tab)
 		}
 		picker_rank(hits[:])
 		for h in hits do picker_push(&out, h, &y)
 		return out[:]
 	}
-	for m, i in cat {
-		if m.provider != .Acp || !agent_defaults_acp_enabled(m.id) do continue
-		picker_push(&out, {kind = .Model, mi = i}, &y)
+	for s in acp_models_for(m.id) {
+		if !agent_defaults_model_enabled(picker_acp_model_id(m.id, s.id)) do continue
+		picker_push(&out, {kind = .Sub, mi = mi, sub = s}, &y)
 	}
+	picker_push(&out, {kind = .Model, mi = mi}, &y)
 	return out[:]
 }
 
@@ -566,8 +566,7 @@ picker_rank :: proc(rows: []Picker_Row) {
 picker_rows :: proc(cat: []Model_Spec) -> []Picker_Row {
 	p := &g_picker
 	picker_normalize_tab(cat)
-	if len(p.agent) > 0 && (p.tab != .Other || model_index_by_id(p.agent) < 0) do p.agent = ""
-	return picker_rows_for(cat, string(p.query[:p.qn]), p.agent, p.tab)
+	return picker_rows_for(cat, string(p.query[:p.qn]), p.tab)
 }
 
 @(private = "file")
@@ -586,17 +585,16 @@ picker_next :: proc(cat: []Model_Spec, from, dir: int) -> int {
 	return from
 }
 
-@(private = "file")
-picker_has_subs :: proc(cat: []Model_Spec, r: Picker_Row) -> bool {
-	return r.kind == .Model && cat[r.mi].provider == .Acp && g_picker.tab != .Favorites && picker_acp_enabled_count(cat[r.mi].id) > 0
-}
-
 // The kinds of the rows shown, and each row's provider (tests).
 picker_kinds_test :: proc(cat: []Model_Spec) -> []Picker_Row {return picker_rows(cat)}
 
 // Geometry and tab helpers the picker frames use (tests).
-picker_tabs_for_test :: proc(cat: []Model_Spec) -> (tabs: [5]Picker_Tab, n: int) {return picker_tabs_for(cat)}
-picker_tabs_layout_test :: proc(popup: Rect, cat: []Model_Spec) -> (rects: [5]Rect, tabs: [5]Picker_Tab, n: int) {return picker_tabs_layout(popup, cat)}
+picker_favorites_tab_test :: proc() -> Picker_Tab {return picker_tab_favorites()}
+picker_provider_tab_test :: proc(p: Agent_Provider) -> Picker_Tab {return picker_tab_provider(p)}
+picker_acp_tab_test :: proc(m: Model_Spec) -> Picker_Tab {return picker_tab_acp(m)}
+picker_tab_eq_test :: proc(a, b: Picker_Tab) -> bool {return picker_tab_eq(a, b)}
+picker_tabs_for_test :: proc(cat: []Model_Spec) -> (tabs: [PICKER_TABS_MAX]Picker_Tab, n: int) {return picker_tabs_for(cat)}
+picker_tabs_layout_test :: proc(popup: Rect, cat: []Model_Spec) -> (rects: [PICKER_TABS_MAX]Rect, tabs: [PICKER_TABS_MAX]Picker_Tab, n: int) {return picker_tabs_layout(popup, cat)}
 picker_list_vp_test :: proc(popup: Rect, cat: []Model_Spec, efforts: bool) -> Rect {return picker_list_vp(popup, cat, efforts)}
 picker_row_rect_test :: proc(vp: Rect, r: Picker_Row) -> Rect {return picker_row_rect(vp, r)}
 picker_star_rect_test :: proc(rr: Rect) -> Rect {return picker_star_rect(rr)}
@@ -646,16 +644,7 @@ model_picker_size :: proc(cat: []Model_Spec, efforts := true) -> (w, h: f32) {
 	list: f32 = PICKER_ROW
 	tabs, n := picker_tabs_for(cat)
 	for tab in tabs[:n] {
-		if tab == .Other {
-			list = max(list, picker_content_h(picker_rows_for(cat, "", "", .Other)))
-			for m in cat {
-				if m.provider == .Acp && agent_defaults_acp_enabled(m.id) {
-					list = max(list, f32(1 + picker_acp_enabled_count(m.id)) * PICKER_ROW)
-				}
-			}
-		} else {
-			list = max(list, picker_content_h(picker_rows_for(cat, "", "", tab)))
-		}
+		list = max(list, picker_content_h(picker_rows_for(cat, "", tab)))
 	}
 	return PICKER_W, PICKER_PAD * 4 + PICKER_TABS_H + PICKER_SEARCH_H + min(list, PICKER_MAX_LIST) + picker_footer_h(cat, efforts)
 }
@@ -671,7 +660,7 @@ picker_search_rect :: proc(popup: Rect) -> Rect {
 }
 
 @(private = "file")
-picker_tabs_layout :: proc(popup: Rect, cat: []Model_Spec) -> (rects: [5]Rect, tabs: [5]Picker_Tab, n: int) {
+picker_tabs_layout :: proc(popup: Rect, cat: []Model_Spec) -> (rects: [PICKER_TABS_MAX]Rect, tabs: [PICKER_TABS_MAX]Picker_Tab, n: int) {
 	tabs, n = picker_tabs_for(cat)
 	bar := picker_tabs_rect(popup)
 	inner := Rect{bar.x + 2, bar.y + 2, max(0, bar.w - 4), max(0, bar.h - 4)}
@@ -686,7 +675,7 @@ picker_tabs_layout :: proc(popup: Rect, cat: []Model_Spec) -> (rects: [5]Rect, t
 picker_tab_at :: proc(popup: Rect, cat: []Model_Spec, x, y: f32) -> (Picker_Tab, bool) {
 	rects, tabs, n := picker_tabs_layout(popup, cat)
 	for i in 0 ..< n do if rect_contains(rects[i], x, y) do return tabs[i], true
-	return .Claude, false
+	return picker_tab_favorites(), false
 }
 
 @(private = "file")
@@ -695,36 +684,21 @@ picker_list_vp :: proc(popup: Rect, cat: []Model_Spec, efforts: bool) -> Rect {
 	return Rect{popup.x, top, popup.w, max(0, popup.y + popup.h - PICKER_PAD - picker_footer_h(cat, efforts) - top)}
 }
 
-// Star and chevron hit zones on a row (right side).
+// Star hit zone on a row (right side).
 @(private = "file")
 picker_star_rect :: proc(rr: Rect) -> Rect {
 	return Rect{rr.x + rr.w - 10.0 - PICKER_STAR_W, rr.y, PICKER_STAR_W, rr.h}
 }
 
 @(private = "file")
-picker_chevron_rect :: proc(rr: Rect) -> Rect {
-	return Rect{rr.x + rr.w - 10.0 - PICKER_STAR_W - PICKER_CHEVRON_W, rr.y, PICKER_CHEVRON_W, rr.h}
-}
-
-// The part of the list that scrolls: inside an agent its back row stays put above it.
-@(private = "file")
-picker_scroll_area :: proc(vp: Rect) -> (area: Rect, off: f32) {
-	if len(g_picker.agent) == 0 do return vp, 0
-	return Rect{vp.x, vp.y + PICKER_ROW, vp.w, max(0, vp.h - PICKER_ROW)}, PICKER_ROW
-}
-
-@(private = "file")
 picker_row_rect :: proc(vp: Rect, r: Picker_Row) -> Rect {
-	if r.kind == .Back do return Rect{vp.x + PICKER_PAD, vp.y, vp.w - PICKER_PAD * 2, PICKER_ROW - 2}
-	area, off := picker_scroll_area(vp)
-	return Rect{vp.x + PICKER_PAD, area.y + r.y - off - g_picker.scroll, vp.w - PICKER_PAD * 2, PICKER_ROW - 2}
+	return Rect{vp.x + PICKER_PAD, vp.y + r.y - g_picker.scroll, vp.w - PICKER_PAD * 2, PICKER_ROW - 2}
 }
 
 // Whether (x, y) is on row `r` where it shows.
 @(private = "file")
 picker_row_hit :: proc(vp: Rect, r: Picker_Row, x, y: f32) -> bool {
-	area, _ := picker_scroll_area(vp)
-	return rect_contains(picker_row_rect(vp, r), x, y) && (r.kind == .Back || rect_contains(area, x, y))
+	return rect_contains(vp, x, y) && rect_contains(picker_row_rect(vp, r), x, y)
 }
 
 @(private = "file")
@@ -775,46 +749,21 @@ picker_slider_hit :: proc(track: Rect, x, y: f32) -> bool {
 // ── Input ───────────────────────────────────────────────────────────────────
 
 @(private = "file")
-picker_enter_agent :: proc(cat: []Model_Spec, mi: int) {
-	p := &g_picker
-	p.agent = cat[mi].id
-	p.qn, p.scroll = 0, 0
-	p.at = picker_next(cat, 0, 1) // first of its models
-	_, cur := acp_model_split(model_selected_id())
-	if base, _ := acp_model_split(model_selected_id()); base == p.agent {
-		for r, k in picker_rows(cat) do if r.kind == .Sub && r.sub.id == cur do p.at = k
-	}
-	p.reveal = true
-	p.slide, p.slide_dir = spring_init(0), 1
-	p.slide.target = 1
-	p.hover = {}
-}
-
-@(private = "file")
-picker_leave_agent :: proc(cat: []Model_Spec) {
-	p := &g_picker
-	from := p.agent
-	p.agent = ""
-	p.qn, p.scroll = 0, 0
-	for r, k in picker_rows(cat) do if r.kind == .Model && cat[r.mi].id == from do p.at = k
-	p.reveal = true
-	p.slide, p.slide_dir = spring_init(0), -1
-	p.slide.target = 1
-	p.hover = {}
-}
-
-@(private = "file")
 picker_switch_tab :: proc(cat: []Model_Spec, tab: Picker_Tab) {
 	p := &g_picker
-	if p.tab == tab do return
-	old := p.tab
+	if picker_tab_eq(p.tab, tab) do return
+	tabs, n := picker_tabs_for(cat)
+	old_i, new_i := 0, 0
+	for t, i in tabs[:n] {
+		if picker_tab_eq(t, p.tab) do old_i = i
+		if picker_tab_eq(t, tab) do new_i = i
+	}
 	p.tab = tab
-	p.agent = ""
 	p.qn, p.scroll = 0, 0
 	p.hover = {}
 	picker_normalize_tab(cat)
 	picker_highlight_selected(cat, picker_sel_id())
-	p.slide, p.slide_dir = spring_init(0), tab > old ? 1 : -1
+	p.slide, p.slide_dir = spring_init(0), new_i >= old_i ? 1 : -1
 	p.slide.target = 1
 }
 
@@ -823,7 +772,7 @@ picker_toggle_favorite :: proc(cat: []Model_Spec, r: Picker_Row) {
 	id := picker_pick(cat, r)
 	if len(id) == 0 do return
 	agent_defaults_set_model_favorite(id, !agent_defaults_model_favorite(id))
-	if g_picker.tab != .Favorites do return
+	if !picker_tab_is_favorites(g_picker.tab) do return
 	// The Favorites list just lost or gained a row: keep the highlight on a real row.
 	rows := picker_rows(cat)
 	if len(rows) == 0 {
@@ -841,7 +790,7 @@ picker_pick :: proc(cat: []Model_Spec, r: Picker_Row) -> string {
 	case .Model:       return cat[r.mi].id
 	case .Sub:         return strings.concatenate({cat[r.mi].id, "/", r.sub.id}, context.temp_allocator)
 	case .Cli_Default: return model_cli_default_id(r.prov)
-	case .Note, .Back, .Update:
+	case .Note, .Update:
 	}
 	return ""
 }
@@ -868,7 +817,7 @@ picker_take :: proc(cat: []Model_Spec, r: Picker_Row, efforts: bool) -> string {
 			spec = model_cli_default_spec(r.prov)
 		case .Sub:
 			spec = model_spec_by_id(pick)
-		case .Note, .Back, .Update:
+		case .Note, .Update:
 		}
 		if lv, ok := picker_typed_level(spec); ok do picker_apply_effort(spec, lv)
 	}
@@ -940,20 +889,12 @@ model_picker_click :: proc(popup: Rect, cat: []Model_Spec, x, y: f32, efforts :=
 		rr := picker_row_rect(vp, r)
 		if !picker_selectable(r) || !picker_row_hit(vp, r, x, y) do continue
 		p.at = k
-		if r.kind == .Back {
-			picker_leave_agent(cat)
-			return "", true
-		}
 		if r.kind == .Update {
 			codex_update_start() // the menu stays open to show it
 			return "", true
 		}
 		if picker_row_favoritable(r) && rect_contains(picker_star_rect(rr), x, y) {
 			picker_toggle_favorite(cat, r)
-			return "", true
-		}
-		if picker_has_subs(cat, r) && rect_contains(picker_chevron_rect(rr), x, y) {
-			picker_enter_agent(cat, r.mi)
 			return "", true
 		}
 		return picker_take(cat, r, efforts), true
@@ -973,14 +914,14 @@ model_picker_wheel :: proc(popup: Rect, cat: []Model_Spec, x, y, dy: f32, effort
 picker_clamp :: proc(popup: Rect, cat: []Model_Spec, efforts, reveal: bool) {
 	p := &g_picker
 	rows := picker_rows(cat)
-	area, off := picker_scroll_area(picker_list_vp(popup, cat, efforts))
-	if reveal && p.at >= 0 && p.at < len(rows) && rows[p.at].kind != .Back {
+	area := picker_list_vp(popup, cat, efforts)
+	if reveal && p.at >= 0 && p.at < len(rows) {
 		// Clear of the scroll fades, unless it's the first or last row.
 		m := min(f32(PICKER_ROW), area.h * 0.25)
-		y := rows[p.at].y - off
+		y := rows[p.at].y
 		p.scroll = clamp(p.scroll, y + PICKER_ROW + m - area.h, y - m)
 	}
-	p.scroll = clamp(p.scroll, 0, max(0, picker_content_h(rows) - off - area.h))
+	p.scroll = clamp(p.scroll, 0, max(0, picker_content_h(rows) - area.h))
 }
 
 // Keys and text while the picker is open. used=false: not the picker's (Escape with nothing typed
@@ -995,8 +936,7 @@ model_picker_event :: proc(popup: Rect, cat: []Model_Spec, ev_in: Event, efforts
 		if p.qn + len(text) > len(p.query) do return "", true
 		p.qn += copy(p.query[p.qn:], text)
 		p.scroll = 0
-		p.at = picker_next(cat, len(p.agent) > 0 ? 0 : -1, 1)
-		if p.at == 0 && len(p.agent) > 0 do p.at = -1
+		p.at = picker_next(cat, -1, 1)
 		return "", true
 	}
 	if ev.kind != .Key_Down || ev.mods & (MOD_CMD | MOD_ALT | MOD_CTRL) != 0 do return "", false
@@ -1004,7 +944,7 @@ model_picker_event :: proc(popup: Rect, cat: []Model_Spec, ev_in: Event, efforts
 		tabs, n := picker_tabs_for(cat)
 		if n > 0 {
 			idx := 0
-			for t, i in tabs[:n] do if t == p.tab do idx = i
+			for t, i in tabs[:n] do if picker_tab_eq(t, p.tab) do idx = i
 			step := (ev.mods & MOD_SHIFT) != 0 ? n - 1 : 1
 			picker_switch_tab(cat, tabs[(idx + step) % n])
 		}
@@ -1018,33 +958,23 @@ model_picker_event :: proc(popup: Rect, cat: []Model_Spec, ev_in: Event, efforts
 		p.at = picker_next(cat, has ? p.at : -1, ev.key == .Down ? 1 : -1)
 		if !has && ev.key == .Up do p.at = picker_next(cat, len(rows), -1)
 	case .Right:
-		if has && picker_has_subs(cat, cur) do picker_enter_agent(cat, cur.mi)
-		else if !picker_step_effort(cat, efforts, 1) do return "", false
+		if !picker_step_effort(cat, efforts, 1) do return "", false
 	case .Left:
-		if len(p.agent) > 0 && p.qn == 0 do picker_leave_agent(cat)
-		else if !picker_step_effort(cat, efforts, -1) do return "", false
+		if !picker_step_effort(cat, efforts, -1) do return "", false
 	case .Backspace:
-		if p.qn == 0 {
-			if len(p.agent) == 0 do return "", false
-			picker_leave_agent(cat)
-			break
-		}
+		if p.qn == 0 do return "", false
 		p.qn -= 1
 		for p.qn > 0 && p.query[p.qn] & 0xC0 == 0x80 do p.qn -= 1
 		p.scroll = 0
-		p.at = picker_next(cat, len(p.agent) > 0 ? 0 : -1, 1)
+		p.at = picker_next(cat, -1, 1)
 	case .Escape:
 		if p.qn == 0 do return "", false
 		p.qn, p.scroll = 0, 0
-		p.at = picker_next(cat, len(p.agent) > 0 ? 0 : -1, 1)
+		p.at = picker_next(cat, -1, 1)
 	case .Space:
 		return "", p.qn > 0 // arrives as text
 	case .Enter:
 		if !has do return "", true
-		if cur.kind == .Back {
-			picker_leave_agent(cat)
-			break
-		}
 		if cur.kind == .Update {
 			codex_update_start()
 			break
@@ -1116,7 +1046,7 @@ draw_picker_tabs :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, my:
 	draw_rect(dl, bar, th.hover_fill, bar.h * 0.5, th.border, 1.0)
 	rects, tabs, n := picker_tabs_layout(popup, cat)
 	active := 0
-	for i in 0 ..< n do if tabs[i] == g_picker.tab do active = i
+	for i in 0 ..< n do if picker_tab_eq(tabs[i], g_picker.tab) do active = i
 	if active >= n do active = 0
 	if n > 0 {
 		ar := picker_tab_pill(rects[active])
@@ -1126,24 +1056,21 @@ draw_picker_tabs :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, my:
 	}
 	for i in 0 ..< n {
 		r := rects[i]
+		tab := tabs[i]
 		hov := rect_contains(r, mx, my)
 		on := i == active
 		tx, ty := r.x + r.w * 0.5, r.y + r.h * 0.5
-		label := picker_tab_label(tabs[i], g_app.locale)
-		switch tabs[i] {
-		case .Claude, .Codex, .Antigravity:
-			prov, _ := picker_tab_provider(tabs[i])
-			logo := model_logo_for_provider(prov)
-			col := on ? agent_logo_tint(logo, th) : (hov ? th.text : th.text_muted)
-			draw_agent_logo(dl, logo, tx, ty, 14.5, col)
-		case .Other:
-			col := (on || hov) ? th.text : th.text_muted
-			draw_ui_icon(dl, .Dots_Horizontal, tx, ty, 14.5, col)
-		case .Favorites:
-			col := (on || hov) ? th.text : th.text_muted
-			draw_ui_icon(dl, .Star_Filled, tx, ty, 13.5, col)
+		sz := clamp(r.w * 0.45, 8.0, 14.5)
+		col := (on || hov) ? th.text : th.text_muted
+		if picker_tab_is_favorites(tab) {
+			draw_ui_icon(dl, .Star_Filled, tx, ty, max(8.0, sz - 1.0), col)
+		} else if tab.logo >= 0 {
+			logo_col := on ? agent_logo_tint(tab.logo, th) : (hov ? th.text : th.text_muted)
+			draw_agent_logo(dl, tab.logo, tx, ty, sz, logo_col)
+		} else {
+			draw_ui_icon(dl, .Message_Chat_Circle, tx, ty, max(8.0, sz - 1.0), col)
 		}
-		tip(r, label, "", 7600 + i)
+		tip(r, picker_tab_label(tab, g_app.locale), "", 7600 + i)
 	}
 }
 
@@ -1171,12 +1098,11 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, sel_id
 
 	// List
 	vp := picker_list_vp(popup, cat, efforts)
+	area := vp
 	list_start := dl.count
 	{
-		area, off := picker_scroll_area(vp)
 		hot := p.at >= 0 && p.at < len(rows)
-		pinned := hot && rows[p.at].kind == .Back
-		old := clip_push(dl, pinned ? vp : area)
+		old := clip_push(dl, area)
 		defer dl.clip = old
 		hr: Rect
 		if hot do hr = picker_row_rect(vp, rows[p.at])
@@ -1184,24 +1110,15 @@ draw_model_picker :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, sel_id
 		anim |= fluid_hover_step(&p.hover, dt)
 		draw_fluid_hover(dl, &p.hover, th.hover_fill, 8.0)
 		base, cur_sub := acp_model_split(sel_id)
-		if len(rows) > 0 && rows[0].kind == .Back {
-			dl.clip = vp
-			rr := picker_row_rect(vp, rows[0])
-			draw_picker_row(dl, rr, cat, rows[0], p.at == 0, base, cur_sub, sel_id, mx, my, th, pt, efforts)
-			draw_rect(dl, Rect{rr.x + 10, area.y - 1, rr.w - 20, 1}, th.border)
-		}
-		dl.clip = old
-		_ = clip_push(dl, area)
-		fade := scroll_fade_push(dl, area, p.scroll, picker_content_h(rows) - off)
+		fade := scroll_fade_push(dl, area, p.scroll, picker_content_h(rows))
 		defer dl.fade = fade
-		if len(rows) == 0 || (len(p.agent) > 0 && len(rows) == 1) {
+		if len(rows) == 0 {
 			msg := tr(g_app.locale, .No_Matches)
-			if len(rows) == 0 && p.tab == .Favorites && p.qn == 0 do msg = tr(g_app.locale, .Picker_No_Favorites)
+			if picker_tab_is_favorites(p.tab) && p.qn == 0 do msg = tr(g_app.locale, .Picker_No_Favorites)
 			r := Rect{vp.x + PICKER_PAD, area.y - p.scroll, vp.w - PICKER_PAD * 2, PICKER_ROW - 2}
 			draw_text_ellipsized(dl, msg, r.x + 10, r, r.w - 20, pt, th.text_muted, .Regular)
 		}
 		for r, k in rows {
-			if r.kind == .Back do continue
 			rr := picker_row_rect(vp, r)
 			if rr.y + rr.h < area.y || rr.y > area.y + area.h do continue
 			draw_picker_row(dl, rr, cat, r, k == p.at, base, cur_sub, sel_id, mx, my, th, pt, efforts)
@@ -1244,21 +1161,12 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 			right -= aw + 10
 		}
 		draw_text_ellipsized(dl, label, lx, rr, max(0, right - lx), pt, running ? th.text_muted : hot ? th.text : th.text_secondary, .Regular)
-	case .Back:
-		draw_ui_icon(dl, .Chevron_Left, rr.x + 17, cy, 12.0, hot ? th.text : th.text_secondary)
-		draw_text_ellipsized(dl, cat[r.mi].label, lx, rr, right - lx, pt, th.text, .Medium)
 	case .Model:
 		m := cat[r.mi]
 		if m.provider == .Acp do m.efforts = acp_model_efforts(m.id)
-		chosen := m.id == sel_id || (m.id == base && len(cur_sub) > 0 && len(g_picker.agent) == 0)
+		chosen := m.id == sel_id
 		logo := m.provider == .Acp ? m.logo_id : model_logo_for_provider(m.provider)
 		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
-		if picker_has_subs(cat, r) {
-			cr := picker_chevron_rect(rr)
-			on := hot && rect_contains(cr, mx, my)
-			draw_ui_icon(dl, .Chevron_Right, cr.x + cr.w * 0.5, cy, 11.0, on ? th.text : th.text_muted)
-			right -= PICKER_CHEVRON_W
-		}
 		if chosen {
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)
 			right -= 20
@@ -1301,11 +1209,10 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		draw_picker_name(dl, m.label, r.mask, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, th)
 	case .Sub:
 		name, from := acp_model_name(r.sub)
-		inside := len(g_picker.agent) > 0
-		if !inside {
-			from = cat[r.mi].label // a search result: whose model it is
-			if logo := cat[r.mi].logo_id; logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot ? agent_logo_tint(logo, th) : th.text_muted)
-		}
+		agent_lbl := cat[r.mi].label
+		if g_picker.tab.kind != .Acp do from = agent_lbl // Favorites: whose model it is
+		else if strings.equal_fold(from, agent_lbl) do from = ""
+		if logo := cat[r.mi].logo_id; logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot ? agent_logo_tint(logo, th) : th.text_muted)
 		chosen := base == cat[r.mi].id && r.sub.id == cur_sub
 		if chosen {
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)
@@ -1325,8 +1232,8 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 			draw_text_ellipsized(dl, tag, right - tw, rr, tw, pt - 1.5, strong ? th.text : th.text_muted, .Regular)
 			right -= tw + 10
 		}
-		// Who serves it, when that isn't the agent itself.
-		if len(from) > 0 && (!inside || !strings.equal_fold(from, cat[r.mi].label)) {
+		// Who serves it, when that isn't the agent itself (or in Favorites).
+		if len(from) > 0 {
 			fw := min(measure_text(from, pt - 1.5, .Regular), rr.w * 0.4)
 			draw_text_ellipsized(dl, from, right - fw, rr, fw, pt - 1.5, th.text_muted, .Regular)
 			right -= fw + 8
