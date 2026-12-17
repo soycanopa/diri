@@ -1406,7 +1406,6 @@ draw_picker_slider :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, m
 	hov := picker_slider_hit(track, mx, my) && p.hover_k >= 0
 	if !hov do p.hover_k = -1
 	rad: f32 = 10
-	hx := track.x + PICKER_SL_INSET + p.knob.value * (track.w - PICKER_SL_INSET * 2)
 	fill_edge := track.x + fill_frac * track.w
 	ink := picker_fill_ink()
 	draw_rect(dl, track, th.hover_fill, rad)
@@ -1432,16 +1431,13 @@ draw_picker_slider :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, m
 		draw_rect(dl, Rect{x - d * 0.5, track.y + track.h * 0.5 - d * 0.5, d, d}, c, d * 0.5)
 	}
 
-	// Handle
-	inset: f32 = hov || p.pressed ? 7 : 8
-	hc := fill_frac > 0.001 ? ink : th.text
-	hc[3] = p.pressed ? 1.0 : hov ? 0.5 : 0.25
-	// It gives way to the words when it reaches them (Default and the top level sit under them).
-	l1, v0 := track.x + 12 + lw, track.x + track.w - 12 - vw
-	gap := hx < l1 ? l1 - hx : hx > v0 ? hx - v0 : min(hx - l1, v0 - hx)
-	if hx < l1 || hx > v0 do gap = 0
-	hc[3] *= clamp((gap - 2) / 6, 0, 1)
-	draw_rect(dl, Rect{hx - 1, track.y + inset, 2, track.h - inset * 2}, hc, 1)
+	// Handle: a thin pill capping the animated fill so its edge never ends flat.
+	pill_w: f32 = hov || p.pressed ? 5.5 : 5.0
+	pill_h: f32 = hov || p.pressed ? 24.0 : 22.0
+	pill_x := clamp(fill_edge - pill_w * 0.5, track.x + 2.0, track.x + track.w - pill_w - 2.0)
+	pill_r := Rect{pill_x, track.y + (track.h - pill_h) * 0.5, pill_w, pill_h}
+	draw_shadow(dl, pill_r, pill_w * 0.5, 4.0, 1.0, Color{0, 0, 0, p.pressed ? 0.32 : 0.24})
+	draw_rect(dl, pill_r, Color{1, 1, 1, p.pressed ? 0.98 : 0.95}, pill_w * 0.5, Color{0, 0, 0, 0.08}, 0.5)
 
 	// Bubble: the level a click gives, after a short rest over the track; not while pressing.
 	if hov && !p.pressed do p.hover_in += dt
