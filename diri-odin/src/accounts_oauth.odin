@@ -154,7 +154,7 @@ accounts_oauth_provider_label :: proc(p: Account_Provider) -> string {
 	case .Codex: return "Codex"
 	case .Antigravity: return "Antigravity"
 	case .Grok: return "Grok"
-	case .OpenCode: return "OpenCode"
+	case .OpenCode: return "OpenCode Go"
 	case .Muse: return "Muse Code"
 	case .MiniMax: return "MiniMax Code"
 	}
@@ -224,7 +224,6 @@ accounts_oauth_jwt_string :: proc(token, key: string) -> string {
 	return json_obj_str(o, key, "")
 }
 
-@(private = "file")
 oa_json_int :: proc(o: json.Object, key: string, fallback := 0) -> int {
 	v, ok := o[key]
 	if !ok do return fallback
@@ -247,7 +246,6 @@ oa_json_int :: proc(o: json.Object, key: string, fallback := 0) -> int {
 	return fallback
 }
 
-@(private = "file")
 oa_json_token_value :: proc(o: json.Object, names: []string) -> string {
 	for name in names {
 		if v, ok := o[name]; ok {
@@ -358,7 +356,6 @@ Accounts_OAuth_Exchange_Result :: struct {
 	token: Accounts_OAuth_Token,
 }
 
-@(private = "file")
 oa_post_fields :: proc(cfg: Accounts_OAuth_Config, url: string, fields: []string) -> (status: int, o: json.Object, parsed: bool) {
 	headers := make([dynamic]string, 0, 8, context.temp_allocator)
 	append(&headers, ..cfg.headers)
@@ -462,8 +459,7 @@ oa_userinfo_email :: proc(cfg: Accounts_OAuth_Config, tok: ^Accounts_OAuth_Token
 	if len(tok.email) > 0 || len(cfg.userinfo_url) == 0 || len(tok.access) == 0 do return
 	headers := make([dynamic]string, 0, 4, context.temp_allocator)
 	append(&headers, "Accept: application/json", fmt.tprintf("Authorization: Bearer %s", tok.access))
-	if cfg.provider == .OpenCode && len(tok.org_id) > 0 do append(&headers, fmt.tprintf("x-org-id: %s", tok.org_id))
-	r := mcpx_http("GET", cfg.userinfo_url, headers[:], "", 20)
+	r := mcpx_http("GET", cfg.userinfo_url, headers[:], "", 8)
 	defer mcpx_http_resp_destroy(&r)
 	if r.status != 200 || len(r.body) == 0 do return
 	v, err := json.parse(transmute([]u8)r.body, allocator = context.temp_allocator)
@@ -568,7 +564,8 @@ accounts_oauth_token_json_agy :: proc(tok: Accounts_OAuth_Token, now_unix: i64) 
 	json_write_str(&sb, tok.refresh)
 	strings.write_string(&sb, `,"expiry":`)
 	json_write_str(&sb, expiry)
-	fmt.sbprintf(&sb, `,"expires_in":%d},"auth_method":"consumer","id_token_email":`, tok.expires_in)
+	fmt.sbprintf(&sb, `,"expires_in":%d`, tok.expires_in)
+	strings.write_string(&sb, `},"auth_method":"consumer","id_token_email":`)
 	json_write_str(&sb, tok.email)
 	strings.write_byte(&sb, '}')
 	return strings.to_string(sb)
@@ -726,7 +723,8 @@ oa_write_opencode :: proc(slot: string, tok: Accounts_OAuth_Token, now_unix: i64
 	json_write_str(&sb, tok.access)
 	strings.write_string(&sb, `,"refresh":`)
 	json_write_str(&sb, tok.refresh)
-	fmt.sbprintf(&sb, `,"expires":%d,"metadata":{"email":`, expires_ms)
+	fmt.sbprintf(&sb, `,"expires":%d`, expires_ms)
+	strings.write_string(&sb, `,"metadata":{"email":`)
 	json_write_str(&sb, email)
 	strings.write_string(&sb, `,"server":"https://opencode.ai"`)
 	if len(tok.org_id) > 0 {
@@ -791,7 +789,8 @@ oa_write_minimax :: proc(slot: string, tok: Accounts_OAuth_Token, now_unix: i64)
 	strings.write_string(&auth, `}}}`)
 	state := strings.builder_make(context.temp_allocator)
 	strings.write_string(&state, `{"schemaVersion":2,"status":"authenticated","storeKind":"file","clientId":"mcode-public","scopes":["agent.default"],"audience":"agent-backend","buildEnv":"prod","region":"en","generation":1,`)
-	fmt.sbprintf(&state, `"expiresAtMs":%d}`, expires_ms)
+	fmt.sbprintf(&state, `"expiresAtMs":%d`, expires_ms)
+	strings.write_string(&state, `}`)
 	if !accounts_write_slot_text(slot, "auth/prod/en/mcode-public/auth.json", strings.to_string(auth)) do return false
 	if !accounts_write_slot_text(slot, "auth/prod/en/mcode-public/auth-state.json", strings.to_string(state)) do return false
 	if len(tok.email) > 0 {
@@ -1076,6 +1075,7 @@ oa_run_device :: proc(a: ^Acc_OAuth_Args, cfg: Accounts_OAuth_Config) {
 	}
 	defer delete(device_code)
 	deadline := dterm_now_ms() + i64(expires) * 1000
+	transient := 0
 	for {
 		free_all(context.temp_allocator)
 		left := deadline - dterm_now_ms()
@@ -1105,9 +1105,11 @@ oa_run_device :: proc(a: ^Acc_OAuth_Args, cfg: Accounts_OAuth_Config) {
 			oa_set_result(a, true, "")
 			return
 		case .Pending:
+			transient = 0
 			continue
 		case .Slow_Down:
 			interval += 5
+			transient = 0
 			continue
 		case .Denied:
 			oa_set_result(a, false, "The sign-in was denied.")
@@ -1116,6 +1118,12 @@ oa_run_device :: proc(a: ^Acc_OAuth_Args, cfg: Accounts_OAuth_Config) {
 			oa_set_result(a, false, "The sign-in expired before it was approved.")
 			return
 		case .Failed:
+			// A dropped connection or a transient provider error while polling shouldn't throw
+			// away an approval the person is completing in the browser.
+			if res.code == "transport" || res.code == "http" || res.code == "unavailable" {
+				transient += 1
+				if transient <= 5 do continue
+			}
 			oa_set_result(a, false, "The provider didn't complete the sign-in. Try again.")
 			return
 		}
@@ -1332,11 +1340,14 @@ test_accounts_oauth_exchange_answers :: proc(t: ^testing.T) {
 
 @(private = "file")
 Oa_Mock_Server :: struct {
-	lfd:            i32,
-	port:           int,
-	saw_challenge:  bool,
+	lfd:             i32,
+	port:            int,
+	count:           int,
+	success_body:    string,
+	saw_challenge:   bool,
 	saw_poll_fields: bool,
-	saw_verifier:   bool,
+	saw_verifier:    bool,
+	saw_userinfo:    bool,
 }
 
 @(private = "file")
@@ -1383,7 +1394,8 @@ oa_mock_reply :: proc(fd: i32, status: int, body: string) {
 oa_mock_device_server :: proc(s: ^Oa_Mock_Server) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
-	for i in 0 ..< 3 {
+	nreq := s.count > 0 ? s.count : 3
+	for i in 0 ..< nreq {
 		fd: i32 = -1
 		deadline := dterm_now_ms() + 5000
 		for dterm_now_ms() < deadline {
@@ -1395,20 +1407,32 @@ oa_mock_device_server :: proc(s: ^Oa_Mock_Server) {
 		}
 		if fd < 0 do return
 		req := oa_mock_read_req(fd)
+		low_req := strings.to_lower(req, context.temp_allocator)
 		switch i {
 		case 0:
 			if strings.contains(req, "code_challenge=") && strings.contains(req, "code_challenge_method=S256") && strings.contains(req, "audience=agent-backend") do s.saw_challenge = true
 			oa_mock_reply(fd, 200, fmt.tprintf(`{{"device_code":"dc-1","user_code":"UC-1","verification_uri":"http://127.0.0.1:%d/verify","verification_uri_complete":"http://127.0.0.1:%d/verify?code=UC-1","expires_in":5,"interval":1}}`, s.port, s.port))
 		case 1:
 			if strings.contains(req, "device_code=dc-1") && strings.contains(req, "client_id=cid") && strings.contains(req, "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code") do s.saw_poll_fields = true
+			if strings.contains(req, "device_code=dc-1") && strings.contains(req, "client_id=opencode-cli") && strings.contains(req, "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code") do s.saw_poll_fields = true
 			if strings.contains(req, "code_verifier=verifier-test") do s.saw_verifier = true
-			oa_mock_reply(fd, 400, `{"error":"authorization_pending"}`)
+			oa_mock_reply(fd, 400, `{"_tag":"DeviceTokenError","error":"authorization_pending"}`)
 		case 2:
-			if strings.contains(req, "device_code=dc-1") && strings.contains(req, "code_verifier=verifier-test") {
+			if strings.contains(req, "device_code=dc-1") && strings.contains(req, "client_id=cid") && strings.contains(req, "grant_type=") {
+				s.saw_poll_fields = true
+			}
+			if strings.contains(req, "device_code=dc-1") && strings.contains(req, "client_id=opencode-cli") && strings.contains(req, "grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Adevice_code") {
+				s.saw_poll_fields = true
+			}
+			if strings.contains(req, "code_verifier=verifier-test") {
 				s.saw_poll_fields = true
 				s.saw_verifier = true
 			}
-			oa_mock_reply(fd, 200, `{"access_token":"fake-mm-access","refresh_token":"fake-mm-refresh","token_type":"Bearer","expires_in":3600}`)
+			body := len(s.success_body) > 0 ? s.success_body : `{"access_token":"fake-mm-access","refresh_token":"fake-mm-refresh","token_type":"Bearer","expires_in":3600}`
+			oa_mock_reply(fd, 200, body)
+		case 3:
+			if strings.contains(low_req, "get /user") && strings.contains(low_req, "authorization: bearer fake-oc-access") do s.saw_userinfo = true
+			oa_mock_reply(fd, 200, `{"id":"user-1","email":"oc@example.com"}`)
 		}
 		diri_fd_close(fd)
 	}
@@ -1482,4 +1506,88 @@ test_accounts_oauth_device_poll_saves_login :: proc(t: ^testing.T) {
 	state, serr := os.read_entire_file_from_path(fmt.tprintf("%s/auth/prod/en/mcode-public/auth-state.json", slot), context.temp_allocator)
 	testing.expect(t, aerr == nil && serr == nil && strings.contains(string(auth), "fake-mm-access") && strings.contains(string(state), `"status":"authenticated"`), "credential and state saved")
 	testing.expect(t, g.done && g.done_ok, "success reported to daemon")
+}
+
+@(test)
+test_accounts_oauth_opencode_device_poll_saves_login :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	lfd := diri_phone_listen(0x7F000001, 0)
+	if !testing.expect(t, lfd >= 0, "listen") do return
+	defer diri_fd_close(lfd)
+	port := int(diri_phone_local_port(lfd))
+	srv := new(Oa_Mock_Server, runtime.heap_allocator())
+	srv.lfd, srv.port, srv.count = lfd, port, 4
+	srv.success_body = `{"access_token":"fake-oc-access","refresh_token":"fake-oc-refresh","token_type":"Bearer","expires_in":3600,"org_id":"org-1"}`
+	th := thread.create_and_start_with_poly_data(srv, oa_mock_device_server)
+	if !testing.expect(t, th != nil, "thread") do return
+	defer {thread.join(th); thread.destroy(th); free(srv, runtime.heap_allocator())}
+
+	g := &g_acc_oauth
+	sync.mutex_lock(&g.mu)
+	old_done, old_ok := g.done, g.done_ok
+	old_id, old_err := g.done_id, g.done_err
+	old_dev_ready := g.device_ready
+	old_dev_id, old_dev_code, old_dev_url := g.device_id, g.device_code, g.device_url
+	old_prov := g.device_prov
+	g.done, g.done_ok, g.device_ready = false, false, false
+	g.done_id, g.done_err, g.device_id, g.device_code, g.device_url = "", "", "", "", ""
+	sync.mutex_unlock(&g.mu)
+	defer {
+		sync.mutex_lock(&g.mu)
+		delete(g.done_id); delete(g.done_err); delete(g.device_id); delete(g.device_code); delete(g.device_url)
+		g.done, g.done_ok, g.device_ready = old_done, old_ok, old_dev_ready
+		g.done_id, g.done_err = old_id, old_err
+		g.device_id, g.device_code, g.device_url = old_dev_id, old_dev_code, old_dev_url
+		g.device_prov = old_prov
+		sync.mutex_unlock(&g.mu)
+	}
+
+	slot := fmt.aprintf("%s/diri-oauth-oc-mock-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid(), allocator = runtime.heap_allocator())
+	_ = os.remove_all(slot)
+	defer {
+		_ = os.remove_all(slot)
+		delete(slot)
+	}
+	wr, ww := mcpx_pipe()
+	if !testing.expect(t, wr >= 0 && ww >= 0, "pipe") do return
+	a := Acc_OAuth_Args{
+		lfd = -1, wake_r = wr, wake_w = ww,
+		gen = g.gen, provider = .OpenCode, account_id = "opencode-mock",
+		slot_dir = strings.clone(slot, runtime.heap_allocator()), verifier = "verifier-test",
+		state = "state-test",
+	}
+	defer {
+		diri_fd_close(wr)
+		diri_fd_close(ww)
+		oa_free_args(&a)
+	}
+	device_url := fmt.aprintf("http://127.0.0.1:%d/device", port, allocator = runtime.heap_allocator())
+	token_url := fmt.aprintf("http://127.0.0.1:%d/token", port, allocator = runtime.heap_allocator())
+	user_url := fmt.aprintf("http://127.0.0.1:%d/user", port, allocator = runtime.heap_allocator())
+	verify_base := fmt.aprintf("http://127.0.0.1:%d", port, allocator = runtime.heap_allocator())
+	defer {delete(device_url); delete(token_url); delete(user_url); delete(verify_base)}
+	cfg := Accounts_OAuth_Config{
+		provider = .OpenCode, kind = .Device_Code, client_id = "opencode-cli",
+		device_url = device_url, token_url = token_url, userinfo_url = user_url,
+		verify_base = verify_base,
+		extra_device = []string{"supports_org_scope", "true"},
+	}
+	oa_run_device(&a, cfg)
+	testing.expect(t, srv.saw_poll_fields && srv.saw_userinfo, "both polls and userinfo carried their fields")
+	testing.expect(t, g.done && g.done_ok, "success reported to daemon")
+	testing.expect(t, strings.contains(g.device_url, "/verify?code=UC-1") && g.device_code == "UC-1", "device code and verification URL surfaced")
+
+	auth, aerr := os.read_entire_file_from_path(fmt.tprintf("%s/data/opencode/auth.json", slot), context.temp_allocator)
+	profile, perr := os.read_entire_file_from_path(fmt.tprintf("%s/profile.json", slot), context.temp_allocator)
+	testing.expectf(t, aerr == nil && strings.contains(string(auth), "fake-oc-access") && strings.contains(string(auth), "fake-oc-refresh") && strings.contains(string(auth), `"orgID":"org-1"`) && strings.contains(string(auth), `"email":"oc@example.com"`), "opencode auth.json saved: err=%v body=%s", aerr, string(auth))
+	testing.expect(t, perr == nil && strings.contains(string(profile), `"email":"oc@example.com"`) && strings.contains(string(profile), `"org_id":"org-1"`), "opencode profile saved")
+
+	// The saved slot is recognized as signed in, cached as OpenCode Go and auto-selected.
+	s: Accounts_Store
+	append(&s.accounts, Account{id = strings.clone("opencode-mock"), provider = .OpenCode, name = strings.clone("OpenCode Go account 1"), store = strings.clone(slot)})
+	defer {accounts_clear(&s); delete(s.accounts)}
+	_ = accounts_refresh(&s)
+	found := accounts_find(&s, "opencode-mock")
+	testing.expect(t, found != nil && found.has_login && found.name == "oc@example.com" && found.plan == "Go", "opencode slot identity and plan")
+	testing.expect_value(t, s.active[.OpenCode], "opencode-mock")
 }

@@ -111,6 +111,7 @@ Account :: struct {
 	store:         string, // a login store this account reads in place (Diri 1.0's slot); "" = its own slot
 	diri1_id:      string, // the Diri 1.0 profile it came from (diri1_accounts.odin)
 	named:         bool,   // the name was chosen (in 1.0): sign-ins never rename it to the email
+	probe_after:   time.Tick, // in-memory: when a failed plan probe may retry (never persisted)
 }
 
 HOST_ACCOUNT_OWN :: "host"
@@ -701,7 +702,286 @@ accounts_grok_plan_probe :: proc(s: ^Accounts_Store, a: ^Account) -> string {
 	return ""
 }
 
-// Re-reads which accounts have a login and whose it is. Cheap: a few small files.
+// Antigravity's subscription plan comes from Cloud Code's loadCodeAssist (`paidTier` /
+// `currentTier`). Only the public tier label is kept.
+ACCOUNTS_PLAN_PROBE_RETRY_S :: 5 * 60
+
+@(private = "file")
+acc_probe_due :: proc(a: ^Account) -> bool {
+	if a.probe_after == {} do return true
+	return time.duration_seconds(time.tick_since(a.probe_after)) >= f64(ACCOUNTS_PLAN_PROBE_RETRY_S)
+}
+
+accounts_antigravity_tier_label :: proc(name, id: string) -> string {
+	hay := strings.to_lower(fmt.tprintf("%s %s", name, id), context.temp_allocator)
+	if len(strings.trim_space(hay)) == 0 do return ""
+	switch {
+	case strings.contains(hay, "ultra"): return "Ultra"
+	case strings.contains(hay, "pro"):   return "Pro"
+	case strings.contains(hay, "plus"):  return "Plus"
+	case strings.contains(hay, "free"):  return "Free"
+	}
+	n := strings.trim_space(name)
+	low := strings.to_lower(n, context.temp_allocator)
+	if low == "antigravity" || strings.has_prefix(low, "antigravity ") || strings.contains(low, "standard-tier") do return "Free"
+	return accounts_plan_label(n)
+}
+
+accounts_antigravity_plan_from_json :: proc(data: []u8) -> string {
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return ""
+	root, ok := val.(json.Object)
+	if !ok do return ""
+	paid_name, paid_id := "", ""
+	if pv, has := root["paidTier"]; has {
+		if po, is_o := pv.(json.Object); is_o {
+			paid_name = json_obj_str(po, "name", "")
+			paid_id = json_obj_str(po, "id", "")
+		}
+	}
+	cur_name, cur_id := "", ""
+	if cv, has := root["currentTier"]; has {
+		if co, is_o := cv.(json.Object); is_o {
+			cur_name = json_obj_str(co, "name", "")
+			cur_id = json_obj_str(co, "id", "")
+		}
+	}
+	paid := accounts_antigravity_tier_label(paid_name, paid_id)
+	cur := accounts_antigravity_tier_label(cur_name, cur_id)
+	// Prefer a paid tier over the free shell currentTier often reports.
+	if len(paid) > 0 && paid != "Free" do return paid
+	if len(cur) > 0 && cur != "Free" do return cur
+	if len(paid) > 0 do return paid
+	return cur
+}
+
+accounts_antigravity_token_parse :: proc(data: []u8) -> (info: Accounts_OAuth_Token, auth_method, id_token_email: string, ok: bool) {
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := val.(json.Object)
+	if !is_o do return
+	auth_method = strings.clone(json_obj_str(root, "auth_method", "consumer"))
+	id_token_email = strings.clone(json_obj_str(root, "id_token_email", ""))
+	tv, has := root["token"]
+	if !has do return
+	to, is_t := tv.(json.Object)
+	if !is_t do return
+	access := json_obj_str(to, "access_token", "")
+	refresh := json_obj_str(to, "refresh_token", "")
+	if len(access) == 0 && len(refresh) == 0 do return
+	info.access = strings.clone(access)
+	info.refresh = strings.clone(refresh)
+	info.token_type = strings.clone(json_obj_str(to, "token_type", "Bearer"))
+	info.token_type = len(info.token_type) > 0 ? info.token_type : "Bearer"
+	info.expires_in = json_obj_int(to, "expires_in", 3600)
+	ok = true
+	return
+}
+
+@(private = "file")
+accounts_antigravity_token_json :: proc(tok: Accounts_OAuth_Token, auth_method, id_token_email: string, now_unix: i64) -> string {
+	expiry, _ := time.time_to_rfc3339(time.unix(now_unix + i64(tok.expires_in), 0), 0, false, context.temp_allocator)
+	sb := strings.builder_make(context.temp_allocator)
+	strings.write_string(&sb, `{"token":{"access_token":`)
+	json_write_str(&sb, tok.access)
+	strings.write_string(&sb, `,"token_type":`)
+	json_write_str(&sb, len(tok.token_type) > 0 ? tok.token_type : "Bearer")
+	strings.write_string(&sb, `,"refresh_token":`)
+	json_write_str(&sb, tok.refresh)
+	strings.write_string(&sb, `,"expiry":`)
+	json_write_str(&sb, expiry)
+	fmt.sbprintf(&sb, `,"expires_in":%d`, tok.expires_in)
+	strings.write_string(&sb, `},"auth_method":`)
+	json_write_str(&sb, len(auth_method) > 0 ? auth_method : "consumer")
+	strings.write_string(&sb, `,"id_token_email":`)
+	json_write_str(&sb, id_token_email)
+	strings.write_byte(&sb, '}')
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+accounts_antigravity_refresh :: proc(tok: ^Accounts_OAuth_Token) -> bool {
+	if len(tok.refresh) == 0 do return false
+	cfg, ok := accounts_oauth_config(.Antigravity)
+	if !ok do return false
+	fields := []string{
+		"client_id", cfg.client_id,
+		"client_secret", cfg.client_secret,
+		"refresh_token", tok.refresh,
+		"grant_type", "refresh_token",
+	}
+	status, o, parsed := oa_post_fields(cfg, cfg.token_url, fields)
+	if !parsed || status < 200 || status >= 300 do return false
+	access := oa_json_token_value(o, {"access_token", "accessToken"})
+	if len(access) == 0 do return false
+	refresh := oa_json_token_value(o, {"refresh_token", "refreshToken"})
+	tok.access = strings.clone(access)
+	if len(refresh) > 0 {
+		delete(tok.refresh)
+		tok.refresh = strings.clone(refresh)
+	}
+	exp := oa_json_int(o, "expires_in", 3600)
+	if exp <= 0 do exp = 3600
+	tok.expires_in = exp
+	return true
+}
+
+@(private = "file")
+accounts_antigravity_save_token :: proc(s: ^Accounts_Store, a: ^Account, tok: Accounts_OAuth_Token, auth_method, id_email: string, now: i64) {
+	if len(a.store) > 0 || len(tok.access) == 0 do return
+	updated := accounts_antigravity_token_json(tok, auth_method, id_email, now)
+	_ = accounts_gemini_store_slot_token(s, a, transmute([]u8)updated)
+}
+
+@(private = "file")
+accounts_antigravity_plan_probe :: proc(s: ^Accounts_Store, a: ^Account) -> string {
+	when ODIN_TEST do return ""
+	data, ok := accounts_gemini_slot_token(s, a)
+	if !ok do return ""
+	tok, auth_method, id_email, parsed := accounts_antigravity_token_parse(data)
+	if !parsed do return ""
+	defer {
+		delete(tok.access); delete(tok.refresh); delete(tok.token_type)
+		delete(auth_method); delete(id_email)
+	}
+	now := diri_now_unix()
+	// Refresh ahead of expiry; a 401 below also forces one refresh and retry.
+	need_refresh := len(tok.access) == 0
+	if !need_refresh {
+		// The file's expiry is checked from the raw JSON (token.expiry).
+		val, err := json.parse(data, allocator = context.temp_allocator)
+		if err == .None {
+			if root, is_o := val.(json.Object); is_o {
+				if tv, has := root["token"]; has {
+					if to, is_t := tv.(json.Object); is_t {
+						exp_s := json_obj_str(to, "expiry", "")
+						if exp_unix, ok_exp := usage_parse_rfc3339_unix(exp_s); ok_exp {
+							if exp_unix <= now + 60 do need_refresh = true
+						}
+					}
+				}
+			}
+		}
+	}
+	if need_refresh {
+		if !accounts_antigravity_refresh(&tok) do return ""
+		accounts_antigravity_save_token(s, a, tok, auth_method, id_email, now)
+	}
+	attempt := 0
+	for {
+		headers := []string{
+			"Content-Type: application/json",
+			"Accept: application/json",
+			"User-Agent: antigravity",
+			fmt.tprintf("Authorization: Bearer %s", tok.access),
+		}
+		plan := ""
+		got_unauth := false
+		for base in ([2]string{"https://daily-cloudcode-pa.googleapis.com", "https://cloudcode-pa.googleapis.com"}) {
+			url := fmt.tprintf("%s/v1internal:loadCodeAssist", base)
+			r := mcpx_http("POST", url, headers[:], "{}", 10)
+			status := r.status
+			if status == 200 && len(r.body) > 0 {
+				if p := accounts_antigravity_plan_from_json(transmute([]u8)r.body); len(p) > 0 do plan = p
+			}
+			mcpx_http_resp_destroy(&r)
+			if len(plan) > 0 do break
+			if status == 401 || status == 403 do got_unauth = true
+		}
+		if len(plan) > 0 do return plan
+		if got_unauth && attempt == 0 && len(tok.refresh) > 0 {
+			attempt += 1
+			if accounts_antigravity_refresh(&tok) {
+				accounts_antigravity_save_token(s, a, tok, auth_method, id_email, now)
+				continue
+			}
+			return ""
+		}
+		return ""
+	}
+}
+
+// Muse Code reports subscription plan and account email from the same endpoint the CLI uses to
+// mint its inference key. Only the public email and plan label are kept; no key is stored.
+accounts_muse_tier_label :: proc(raw: string) -> string {
+	t := strings.trim_space(raw)
+	if len(t) == 0 do return ""
+	if strings.has_prefix(strings.to_lower(t, context.temp_allocator), "muse code ") do t = strings.trim_space(t[len("Muse Code "):])
+	for suffix in ([3]string{" usage", " plan", " subscription"}) {
+		if strings.has_suffix(strings.to_lower(t, context.temp_allocator), suffix) do t = strings.trim_space(t[:len(t) - len(suffix)])
+	}
+	low := strings.to_lower(t, context.temp_allocator)
+	switch {
+	case strings.contains(low, "everyday"):   return "Everyday"
+	case strings.contains(low, "ultra"):      return "Ultra"
+	case strings.contains(low, "pro"):        return "Pro"
+	case strings.contains(low, "max"):        return "Max"
+	case strings.contains(low, "plus"):       return "Plus"
+	case strings.contains(low, "team"):       return "Team"
+	case strings.contains(low, "enterprise"): return "Enterprise"
+	}
+	return accounts_plan_label(t)
+}
+
+accounts_muse_plan_from_json :: proc(data: []u8) -> (email, plan: string) {
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return
+	root, ok := val.(json.Object)
+	if !ok do return
+	email = json_obj_str(root, "user_email", "")
+	active := true
+	if av, has := root["is_subs_active"]; has {
+		if ab, is_b := av.(json.Boolean); is_b do active = bool(ab)
+	}
+	payment := false
+	if pv, has := root["require_payment"]; has {
+		if pb, is_b := pv.(json.Boolean); is_b do payment = bool(pb)
+	}
+	if !active || payment do return
+	plan = accounts_muse_tier_label(json_obj_str(root, "subs_tier_name", ""))
+	return
+}
+
+@(private = "file")
+accounts_muse_access_token :: proc(s: ^Accounts_Store, a: ^Account) -> (token: string, ok: bool) {
+	data, read := acc_read_regular(fmt.tprintf("%s/config/muse/auth.json", accounts_slot_dir(s, a)))
+	if !read do return
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := val.(json.Object)
+	if !is_o do return
+	pv, has := root["providers"]
+	if !has do return
+	po, is_po := pv.(json.Object)
+	if !is_po do return
+	mv, has_m := po["meta"]
+	if !has_m do return
+	mo, is_mo := mv.(json.Object)
+	if !is_mo do return
+	tok := json_obj_str(mo, "access_token", "")
+	if len(tok) == 0 do return
+	return tok, true
+}
+
+@(private = "file")
+accounts_muse_plan_probe :: proc(s: ^Accounts_Store, a: ^Account) -> (email, plan: string) {
+	when ODIN_TEST do return "", ""
+	tok, ok := accounts_muse_access_token(s, a)
+	if !ok do return "", ""
+	headers := []string{
+		fmt.tprintf("Authorization: Bearer %s", tok),
+		"x-api-version: 1.0.0",
+		"Content-Type: application/json",
+		"Accept: application/json",
+	}
+	r := mcpx_http("POST", "https://api.meta.ai/muse-code/key", headers, "{}", 10)
+	defer mcpx_http_resp_destroy(&r)
+	if r.status != 200 || len(r.body) == 0 do return "", ""
+	return accounts_muse_plan_from_json(transmute([]u8)r.body)
+}
+
+// Re-reads which accounts have a login and whose it is. Cheap: a few small files; network plan
+// probes only run while a plan/identity is still missing and at most once per backoff window.
 accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 	home := accounts_home(s)
 	for &a in s.accounts {
@@ -740,6 +1020,10 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 					a.ident = strings.clone(em)
 					changed = true
 				}
+				if len(a.plan) == 0 && acc_probe_due(&a) {
+					plan = accounts_antigravity_plan_probe(s, &a)
+					a.probe_after = time.tick_now()
+				}
 			}
 		case .Grok:
 			if data, ok := accounts_grok_slot_auth(s, &a); ok {
@@ -760,6 +1044,12 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 			if has do plan = "Go"
 		case .Muse:
 			email, has = accounts_muse_slot_identity(s, &a)
+			if has && (len(a.plan) == 0 || (!a.named && !strings.contains(a.name, "@"))) && acc_probe_due(&a) {
+				pemail, pplan := accounts_muse_plan_probe(s, &a)
+				a.probe_after = time.tick_now()
+				if len(pemail) > 0 do email = pemail
+				if len(pplan) > 0 do plan = pplan
+			}
 		case .MiniMax:
 			email, has = accounts_minimax_slot_identity(s, &a)
 			if has do plan = "Coding Plan"
@@ -774,6 +1064,18 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 			delete(a.plan)
 			a.plan = strings.clone(plan)
 			changed = true
+		}
+	}
+	// A provider whose selected account has no login (or no selection at all) falls back to
+	// the first signed-in account, so an existing login is never left unusable after import.
+	for p in Account_Provider {
+		cur := accounts_find(s, s.active[p])
+		if cur != nil && cur.provider == p && cur.has_login do continue
+		for &a in s.accounts {
+			if a.provider != p || !a.has_login do continue
+			replace_str(&s.active[p], a.id)
+			changed = true
+			break
 		}
 	}
 	return

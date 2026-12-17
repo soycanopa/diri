@@ -512,3 +512,72 @@ test_accounts_plan_tags_and_roundtrip :: proc(t: ^testing.T) {
 	ev := accounts_build_event(&s)
 	testing.expect(t, strings.contains(ev, `"plan":"Ultra"`) && strings.contains(ev, `"plan":"Plus"`), ev)
 }
+
+@(test)
+test_accounts_plan_probes_parsers_and_autoactivation :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	// Antigravity: paidTier wins over the free currentTier shell.
+	testing.expect_value(t, accounts_antigravity_plan_from_json(transmute([]u8)string(`{"paidTier":{"id":"g1-pro-tier","name":"Google AI Pro"},"currentTier":{"id":"standard-tier","name":"Antigravity"}}`)), "Pro")
+	testing.expect_value(t, accounts_antigravity_plan_from_json(transmute([]u8)string(`{"currentTier":{"id":"g1-ultra-tier","name":"Google AI Ultra"}}`)), "Ultra")
+	testing.expect_value(t, accounts_antigravity_plan_from_json(transmute([]u8)string(`{"currentTier":{"id":"standard-tier","name":"Antigravity"}}`)), "Free")
+	testing.expect_value(t, accounts_antigravity_tier_label("Google AI Plus", "g1-plus-tier"), "Plus")
+
+	// Muse Code mint response: only email and short plan label are kept.
+	me, mp := accounts_muse_plan_from_json(transmute([]u8)string(`{"is_subs_active":true,"require_payment":false,"subs_tier_name":"Muse Code Everyday Usage","user_email":"muse@example.com","inference_key":"must-not-matter"}`))
+	testing.expect_value(t, me, "muse@example.com")
+	testing.expect_value(t, mp, "Everyday")
+	me2, mp2 := accounts_muse_plan_from_json(transmute([]u8)string(`{"is_subs_active":false,"subs_tier_name":"Muse Code Everyday Usage","user_email":"off@example.com"}`))
+	testing.expect_value(t, me2, "off@example.com")
+	testing.expect_value(t, mp2, "")
+	testing.expect_value(t, accounts_muse_tier_label("Muse Code Pro Plan"), "Pro")
+	testing.expect_value(t, accounts_muse_tier_label("Muse Code Max Usage"), "Max")
+
+	s: Accounts_Store
+	dir := at_store(&s, "autoactivate")
+	defer at_free(&s, dir)
+
+	// Antigravity token from an OAuth sign-in, with no active selection in accounts.json.
+	at_write(fmt.tprintf("%s/logins/gemini/gemini-11/antigravity-oauth-token", s.dir), `{"token":{"access_token":"fake-agy-access","token_type":"Bearer","refresh_token":"fake-agy-refresh","expiry":"2027-01-01T00:00:00Z","expires_in":3600},"auth_method":"consumer","id_token_email":"agy@example.com"}`)
+	append(&s.accounts, Account{id = strings.clone("gemini-11"), provider = .Antigravity, name = strings.clone("Antigravity account 1")})
+
+	// Muse: active points at a blank account while another slot has a login.
+	at_write(fmt.tprintf("%s/logins/muse/muse-blank/config/muse/auth.json", s.dir), `{"providers":{"meta":{"access_token":""}}}`)
+	at_write(fmt.tprintf("%s/logins/muse/muse-13/config/muse/auth.json", s.dir), `{"providers":{"meta":{"api_base_url":"https://api.meta.ai/v1","mechanism":"oauth","access_token":"fake-muse-token"}}}`)
+	append(&s.accounts, Account{id = strings.clone("muse-blank"), provider = .Muse, name = strings.clone("Muse Code account 1")})
+	append(&s.accounts, Account{id = strings.clone("muse-13"), provider = .Muse, name = strings.clone("Muse Code account 2")})
+	replace_str(&s.active[.Muse], "muse-blank")
+
+	testing.expect(t, accounts_refresh(&s))
+	agy := accounts_find(&s, "gemini-11")
+	testing.expect(t, agy != nil && agy.has_login && agy.name == "agy@example.com", "Antigravity login and email read")
+	testing.expect_value(t, s.active[.Antigravity], "gemini-11")
+	muse := accounts_find(&s, "muse-13")
+	testing.expect(t, muse != nil && muse.has_login, "Muse slot login read")
+	testing.expect_value(t, s.active[.Muse], "muse-13")
+}
+
+@(test)
+test_accounts_row_labels_and_status_text :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	testing.expect_value(t, account_provider_label(.EN, .Claude), "Claude Code")
+	testing.expect_value(t, account_provider_label(.EN, .Antigravity), "Antigravity")
+	testing.expect_value(t, account_provider_label(.EN, .OpenCode), "OpenCode Go")
+	testing.expect_value(t, account_provider_label(.ES, .OpenCode), "OpenCode Go")
+	testing.expect_value(t, account_provider_label(.EN, .Muse), "Muse Code")
+	testing.expect_value(t, account_provider_label(.EN, .MiniMax), "MiniMax Code")
+
+	s: Accounts_Store
+	dir := at_store(&s, "rowstatus")
+	defer at_free(&s, dir)
+	a := Account{id = "muse-1", provider = .Muse, name = "muse@example.com", has_login = true, plan = "Everyday"}
+	now := LT_NOW
+	// "In use" is drawn as a badge; the status line carries only extra detail.
+	testing.expect_value(t, accounts_row_status(.EN, &s, &a, true, now), "")
+	a.limited_until = now + 3600
+	st := accounts_row_status(.EN, &s, &a, true, now)
+	testing.expect(t, strings.has_prefix(st, "Limited until ") && !strings.contains(st, "In use"), st)
+	a.limited_until = 0
+	a.has_login = false
+	testing.expect_value(t, accounts_row_status(.EN, &s, &a, false, now), "Not signed in")
+	testing.expect_value(t, accounts_row_status(.EN, &s, &a, false, now, "muse-1", "ABCD-EFGH"), "Waiting for sign-in… · code ABCD-EFGH")
+}
