@@ -1385,6 +1385,7 @@ accounts_client_apply :: proc(obj: json.Object) -> bool {
 		if av, ok := obj["accounts"]; ok {
 			if ao, is_o := av.(json.Object); is_o {
 				sync.mutex_lock(&g_accounts_view_mu)
+				replace_str(&g_accounts_view.store.dir, diri_data_dir(context.temp_allocator))
 				accounts_parse_obj(&g_accounts_view.store, ao)
 				g_accounts_view.version += 1
 				sync.mutex_unlock(&g_accounts_view_mu)
