@@ -728,9 +728,9 @@ model_current :: proc(app: ^App_State) -> Model_Spec {
 	if app.assistant_mode >= 0 && app.assistant_mode < len(cat) && cat[app.assistant_mode].id == sel {
 		s := cat[app.assistant_mode]
 		if s.provider == .Acp do s.efforts = acp_model_efforts(s.id)
-		return s
+		return model_default_display_spec(s)
 	}
-	return model_spec_by_id(sel)
+	return model_default_display_spec(model_spec_by_id(sel))
 }
 
 // ── Background refresh ──────────────────────────────────────────────────────

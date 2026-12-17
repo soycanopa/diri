@@ -488,6 +488,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []P
 	if is_prov {
 		if !agent_defaults_enabled(prov) do return out[:]
 		default_id := model_cli_default_id(prov)
+		default_title := model_default_row_title(default_id)
 		default_tag := model_default_row_tag(default_id)
 		if len(q) > 0 {
 			hits := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
@@ -495,7 +496,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []P
 				if m.provider != prov || !agent_defaults_model_enabled(m.id) do continue
 				if sc, mask := picker_score(q, m.label, provider_name(m.provider), m.id); sc > 0 do append(&hits, Picker_Row{kind = .Model, mi = i, mask = mask, score = sc})
 			}
-			if sc, mask := picker_score(q, "Default", provider_name(prov), default_tag, "default", "cli", default_id); sc > 0 {
+			if sc, mask := picker_score(q, default_title, provider_name(prov), default_tag, "default", "cli", default_id); sc > 0 {
 				append(&hits, Picker_Row{kind = .Cli_Default, prov = prov, mask = mask, score = sc})
 			}
 			// "sonnet hi" on the way to "sonnet high": the half-typed level doesn't empty the list.
@@ -525,6 +526,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []P
 	mi := picker_cat_index(cat, tab.agent)
 	if mi < 0 || cat[mi].provider != .Acp || !agent_defaults_acp_enabled(cat[mi].id) do return out[:]
 	m := cat[mi]
+	default_title := model_default_row_title(m.id)
 	default_tag := model_default_row_tag(m.id)
 	if len(q) > 0 {
 		hits := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
@@ -535,7 +537,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, tab: Picker_Tab) -> []P
 				append(&hits, Picker_Row{kind = .Sub, mi = mi, sub = s, mask = mask, score = sc})
 			}
 		}
-		if sc, mask := picker_score(q, "Default", m.label, default_tag, "default", "agent", m.id); sc > 0 {
+		if sc, mask := picker_score(q, default_title, m.label, default_tag, "default", "agent", m.id); sc > 0 {
 			append(&hits, Picker_Row{kind = .Cli_Default, prov = .Acp, mi = mi, mask = mask, score = sc})
 		}
 		if len(hits) == 0 {
@@ -1237,17 +1239,18 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 			draw_text_ellipsized(dl, tag, right - tw, rr, tw, pt - 1.5, strong ? th.text : th.text_muted, .Regular)
 			right -= tw + 10
 		}
-		// The configured model, right beside the Default title.
+		title := model_default_row_title(pick_id)
+		// Small "Agent default" / "CLI default" caption beside the model's name.
 		sub := model_default_row_tag(pick_id)
 		if len(sub) > 0 {
-			name_w := measure_text("Default", pt, .Regular)
+			name_w := measure_text(title, pt, .Regular)
 			sw := min(measure_text(sub, pt - 1.5, .Regular), max(0, right - lx - name_w - 10))
 			if sw >= 20 {
 				draw_text_ellipsized(dl, sub, right - sw, rr, sw, pt - 1.5, th.text_muted, .Regular)
 				right -= sw + 10
 			}
 		}
-		draw_picker_name(dl, "Default", r.mask, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, th)
+		draw_picker_name(dl, title, r.mask, lx, rr, max(0, right - lx), pt, hot || chosen ? th.text : th.text_secondary, th)
 	case .Sub:
 		name, from := acp_model_name(r.sub)
 		agent_lbl := cat[r.mi].label

@@ -201,14 +201,32 @@ model_default_configured_spec :: proc(id: string) -> (Model_Spec, bool) {
 	return {}, false
 }
 
-// Text shown at the right of a Default row: the configured model's name, else the fallback.
+// The top Default row of a provider tab shows the configured model's own name, not "Default".
+// When Settings has no default model it says so plainly.
+model_default_row_title :: proc(id: string) -> string {
+	if s, ok := model_default_configured_spec(id); ok && len(s.label) > 0 do return s.label
+	return "Not selected"
+}
+
+// Small caption on that row while a default model is configured ("Agent default" /
+// "CLI default"); empty when none is configured.
 model_default_row_tag :: proc(id: string) -> string {
-	if s, ok := model_default_configured_spec(id); ok {
-		if len(s.label) > 0 do return s.label
-	}
+	if _, ok := model_default_configured_spec(id); !ok do return ""
 	base, sub := acp_model_split(id)
 	if len(base) > len(ACP_MODEL_PREFIX) && strings.has_prefix(base, ACP_MODEL_PREFIX) && len(sub) == 0 do return "Agent default"
 	return "CLI default"
+}
+
+// Keeps a Default sentinel's ID (so a new chat keeps following Settings) while showing the
+// configured model's name and logo in the composer.
+model_default_display_spec :: proc(spec: Model_Spec) -> Model_Spec {
+	if resolved, ok := model_default_configured_spec(spec.id); ok {
+		resolved.id = spec.id
+		resolved.efforts |= spec.efforts
+		resolved.effort = spec.effort
+		return resolved
+	}
+	return spec
 }
 
 // The spec whose effort levels a Default row/sentinel uses.

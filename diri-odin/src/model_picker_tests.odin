@@ -375,7 +375,8 @@ test_model_picker_tabs_and_favorites_rows :: proc(t: ^testing.T) {
 	for r in picker_rows_for(cat[:], "", pick_tab) do testing.expect(t, r.kind != .Model, "no pseudo-model row inside an ACP tab")
 	// The configured default model is named on the Default row and resolves from the bare agent ID.
 	agent_defaults_set_acp_model("acp:pickfavtest", "acp:pickfavtest/beta")
-	testing.expect_value(t, model_default_row_tag("acp:pickfavtest"), "PickFav Beta")
+	testing.expect_value(t, model_default_row_title("acp:pickfavtest"), "PickFav Beta")
+	testing.expect_value(t, model_default_row_tag("acp:pickfavtest"), "Agent default")
 	testing.expect_value(t, model_resolve_for_launch(Model_Spec{id = "acp:pickfavtest", provider = .Acp}).id, "acp:pickfavtest/beta")
 	agent_defaults_set_acp_model("acp:pickfavtest", "")
 	// Search stays inside the active tab.
