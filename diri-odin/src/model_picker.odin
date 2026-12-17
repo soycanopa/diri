@@ -1320,7 +1320,7 @@ draw_picker_name :: proc(dl: ^Draw_List, name: string, mask: u64, x: f32, rr: Re
 	}
 }
 
-// Dark ink that keeps text readable over the bright green->cyan->blue fill.
+// Dark ink that keeps text readable over the bright blue->violet->purple fill.
 @(private = "file")
 picker_fill_ink :: proc() -> Color {
 	return Color{0.025, 0.045, 0.07, 1.0}
@@ -1339,7 +1339,7 @@ draw_picker_contrast_text :: proc(dl: ^Draw_List, text: string, x: f32, rr: Rect
 	return w
 }
 
-// Dithered green->cyan->blue fill for the effort track (shader.metal / quad.shader kind 27).
+// Dithered blue->violet->purple fill for the effort track (shader.metal / quad.shader kind 27).
 @(private = "file")
 draw_picker_fill :: proc(dl: ^Draw_List, track: Rect, rad, fill, alpha, phase, max_glow, flash: f32) {
 	if fill <= 0.001 || alpha <= 0.001 do return
