@@ -509,10 +509,12 @@ test_providers_settings_switches_follow_and_hide_picker_rows :: proc(t: ^testing
 	testing.expect(t, providers_settings_click(app, 110, 210))
 	testing.expect(t, !agent_defaults_enabled(.Codex))
 	testing.expect(t, !agent_defaults_acp_enabled("acp:grok-build"))
-	for r in picker_rows_for(cat[:], "", "") {
-		if r.kind != .Model do continue
-		testing.expect(t, cat[r.mi].provider != .Codex, "disabled Codex hidden from picker")
-		testing.expect(t, cat[r.mi].id != "acp:grok-build", "disabled Grok hidden from picker")
+	for tab in Picker_Tab {
+		for r in picker_rows_for(cat[:], "", "", tab) {
+			if r.kind != .Model do continue
+			testing.expect(t, cat[r.mi].provider != .Codex, "disabled Codex hidden from picker")
+			testing.expect(t, cat[r.mi].id != "acp:grok-build", "disabled Grok hidden from picker")
+		}
 	}
 	// Clicking again turns them back on.
 	testing.expect(t, providers_settings_click(app, 110, 110))
@@ -552,7 +554,7 @@ test_providers_model_switches_hide_models_from_picker :: proc(t: ^testing.T) {
 	providers_settings_reset()
 	// Built-in model: shown by default, hidden once switched off, back once on.
 	testing.expect(t, agent_defaults_model_enabled("claude-opus-5-5"))
-	testing.expect(t, len(picker_rows_for(cat[:], "claude", "")) > 0)
+	testing.expect(t, len(picker_rows_for(cat[:], "claude", "", .Claude)) > 0)
 	providers_open_detail(app, "claude")
 	testing.expect(t, providers_detail_open())
 	g_providers_page.model_id_lens[0] = copy(g_providers_page.model_ids[0][:], "claude-opus-5-5")
@@ -560,8 +562,8 @@ test_providers_model_switches_hide_models_from_picker :: proc(t: ^testing.T) {
 	g_providers_page.model_n = 1
 	testing.expect(t, providers_settings_click(app, 320, 120))
 	testing.expect(t, !agent_defaults_model_enabled("claude-opus-5-5"))
-	for r in picker_rows_for(cat[:], "", "") do testing.expect(t, r.kind != .Model || cat[r.mi].id != "claude-opus-5-5", "disabled model hidden from picker")
-	testing.expect_value(t, len(picker_rows_for(cat[:], "claude", "")), 0)
+	for tab in Picker_Tab do for r in picker_rows_for(cat[:], "", "", tab) do testing.expect(t, r.kind != .Model || cat[r.mi].id != "claude-opus-5-5", "disabled model hidden from picker")
+	testing.expect_value(t, len(picker_rows_for(cat[:], "claude", "", .Claude)), 0)
 	// Back goes to the provider list.
 	g_providers_page.back_r = Rect{0, 0, 100, 30}
 	testing.expect(t, providers_settings_title_click(app, 10, 10))
@@ -575,10 +577,10 @@ test_providers_model_switches_hide_models_from_picker :: proc(t: ^testing.T) {
 		}
 		return
 	}
-	before, bn := grok_subs(picker_rows_for(cat[:], "grok", ""))
+	before, bn := grok_subs(picker_rows_for(cat[:], "grok", "", .Other))
 	testing.expect_value(t, bn, 2)
 	agent_defaults_set_model_enabled("acp:grok-pvtest/grok-4.7", false)
-	after, an := grok_subs(picker_rows_for(cat[:], "grok", ""))
+	after, an := grok_subs(picker_rows_for(cat[:], "grok", "", .Other))
 	testing.expect_value(t, an, 1)
 	testing.expect(t, an == 1 && after[0] == "grok-4.6", "disabled ACP model hidden from search")
 	models := providers_collect_models("acp:grok-pvtest", context.temp_allocator)

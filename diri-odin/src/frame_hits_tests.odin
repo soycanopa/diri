@@ -158,7 +158,7 @@ test_hits_follow_what_moves_under_the_pointer :: proc(t: ^testing.T) {
 	model_picker_open_reset(&g_app)
 	sc_settle()
 	top, _ := behavior_top_overlay(&g_app.beh)
-	list_y := top.bounds.y + PICKER_PAD + PICKER_SEARCH_H + PICKER_PAD
+	list_y := picker_list_vp_test(top.bounds, cat, true).y
 	x, y = top.bounds.x + 120, list_y + PICKER_ROW * 5.5
 	sc_frame(Event{kind = .Mouse_Move, x = x, y = y})
 	sc_settle(4)
