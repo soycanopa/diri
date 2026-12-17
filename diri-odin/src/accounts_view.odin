@@ -165,6 +165,23 @@ account_provider_logo :: proc(p: Account_Provider) -> i32 {
 	return -1
 }
 
+account_provider_label_id :: proc(p: Account_Provider) -> Acc_Str {
+	switch p {
+	case .Claude: return .Claude
+	case .Codex: return .Codex
+	case .Antigravity: return .Antigravity
+	case .Grok: return .Grok
+	case .OpenCode: return .OpenCode
+	case .Muse: return .Muse
+	case .MiniMax: return .MiniMax
+	}
+	return .Claude
+}
+
+account_provider_label :: proc(loc: Locale, p: Account_Provider) -> string {
+	return atr(loc, account_provider_label_id(p))
+}
+
 // Live plan windows of the login in use, from the limits the app already reads (limits.odin).
 @(private = "file")
 acc_live_windows :: proc(p: Account_Provider, now: i64) -> string {
@@ -198,7 +215,7 @@ accounts_row_status :: proc(loc: Locale, s: ^Accounts_Store, a: ^Account, active
 		buf := make([]u8, 32, context.temp_allocator)
 		append(&parts, fmt.tprintf(atr(loc, .Limited_Until), limit_format_time(buf, a.limited_until, now)))
 	} else if active {
-		append(&parts, atr(loc, .In_Use))
+		// "In use" is drawn as a badge next to the account identity; the line carries live windows.
 		if w := acc_live_windows(a.provider, now); len(w) > 0 do append(&parts, w)
 	}
 	if hosts := accounts_hosts_for_account(s, a.id); len(hosts) > 0 {
@@ -324,33 +341,62 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			g_accp.id_len[i] = copy(g_accp.ids[i][:], a.id)
 			active := s.active[p] == a.id
 			status := accounts_row_status(loc, s, &a, active, now, g_accounts_view.pending_oauth_id, g_accounts_view.pending_oauth_code)
-			row_h: f32 = len(status) > 0 ? 50 : 36
+			row_h: f32 = 50
 			rr := Rect{px, y, pw, row_h}
 			hov := is_top && rect_contains(rr, mx, my)
 			if hov do draw_rect(dl, rr, th.hover_fill, 10.0)
-			name_r := Rect{rr.x + 52, rr.y + 8, rr.w - 52 - 150, 20}
 			if logo := account_provider_logo(a.provider); logo >= 0 {
-				draw_agent_logo(dl, logo, rr.x + 22, name_r.y + 10, 14.0, a.has_login ? agent_logo_tint(logo, th) : th.text_muted)
+				draw_agent_logo(dl, logo, rr.x + 23, rr.y + 25, 16.0, a.has_login ? agent_logo_tint(logo, th) : th.text_muted)
 			}
-			if active do draw_ui_icon(dl, .Check, rr.x + 40, name_r.y + 10, 12.0, th.text)
+			// Lines share the left column; row actions keep a fixed zone on the right.
+			ACTION_W :: f32(142)
+			cx := rr.x + 50
+			cw := max(80.0, rr.w - 50.0 - ACTION_W)
+			prov_lbl := account_provider_label(loc, a.provider)
 			plan := a.has_login ? a.plan : ""
+			line1_y := rr.y + 7
 			tag_w: f32 = 0
 			if len(plan) > 0 {
 				tag_w = min(measure_text(plan, 10.0, .Medium) + 12.0, 88.0)
-				if name_r.w < tag_w + 36.0 do tag_w = 0
+				if cw < tag_w + 48.0 do tag_w = 0
 			}
-			name_w := max(20.0, name_r.w - (tag_w > 0 ? tag_w + 6.0 : 0))
-			draw_text_ellipsized(dl, a.name, name_r.x, name_r, name_w, 13.0, th.text, .Regular)
+			prov_w := max(24.0, cw - (tag_w > 0 ? tag_w + 6.0 : 0.0))
+			prov_measured := min(measure_text(prov_lbl, 13.0, .Medium), prov_w)
+			draw_text_ellipsized(dl, prov_lbl, cx, Rect{cx, line1_y, prov_w, 20}, prov_w, 13.0, th.text, .Medium)
 			if tag_w > 0 {
-				tx := name_r.x + min(measure_text(a.name, 13.0, .Regular), name_w) + 6.0
-				if tx + tag_w > name_r.x + name_r.w do tx = name_r.x + name_r.w - tag_w
-				tr := Rect{tx, name_r.y + 2.0, tag_w, 16.0}
+				tx := cx + prov_measured + 6.0
+				if tx + tag_w > cx + cw do tx = cx + cw - tag_w
+				tr := Rect{tx, line1_y + 2.0, tag_w, 16.0}
 				draw_rect(dl, tr, th.active_fill, 8.0, th.border, 1.0)
 				draw_text_center(dl, plan, tr, 10.0, th.text_secondary, .Medium)
 			}
-			if len(status) > 0 {
-				col := a.limited_until > now || !a.has_login ? th.text_secondary : th.text_muted
-				draw_text_ellipsized(dl, status, name_r.x, Rect{name_r.x, name_r.y + 21, rr.w - 50, 18}, rr.w - 50, 12.0, col, .Regular)
+			line2_y := rr.y + 28
+			if a.has_login {
+				// Secondary line: account identity, then the In use badge when selected; any
+				// limit/host/window detail follows in a quieter tone.
+				in_use_lbl := atr(loc, .In_Use)
+				badge_w: f32 = active ? min(measure_text(in_use_lbl, 10.0, .Medium) + 14.0, 72.0) : 0.0
+				ident_w := cw
+				if active && len(a.name) > 0 do ident_w = max(24.0, cw - badge_w - 6.0)
+				draw_text_ellipsized(dl, a.name, cx, Rect{cx, line2_y, ident_w, 18}, ident_w, 12.0, th.text_secondary, .Regular)
+				next_x := cx + min(measure_text(a.name, 12.0, .Regular), ident_w) + 6.0
+				if active {
+					green := th.status_active
+					bg := Color{green[0], green[1], green[2], th.dark ? 0.16 : 0.12}
+					if next_x + badge_w > cx + cw do next_x = cx + cw - badge_w
+					if next_x < cx do next_x = cx
+					br := Rect{next_x, line2_y + 1.0, badge_w, 16.0}
+					draw_rect(dl, br, bg, 8.0)
+					draw_text_center(dl, in_use_lbl, br, 10.0, green, .Medium)
+					next_x = br.x + br.w + 6.0
+				}
+				rest_w := cx + cw - next_x
+				if len(status) > 0 && rest_w > 16.0 {
+					draw_text_ellipsized(dl, status, next_x, Rect{next_x, line2_y, rest_w, 18}, rest_w, 12.0, th.text_muted, .Regular)
+				}
+			} else if len(status) > 0 {
+				col := a.limited_until > now ? th.text_secondary : th.text_muted
+				draw_text_ellipsized(dl, status, cx, Rect{cx, line2_y, cw, 18}, cw, 12.0, col, .Regular)
 			}
 			g_accp.use_r[i] = {}
 			g_accp.remove_r[i] = {}
@@ -360,7 +406,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			if !a.has_login && !pending_this {
 				sl := atr(loc, .Sign_In_Again)
 				sw := measure_text(sl, 12.0, .Regular) + 20
-				sr := Rect{bx - sw, rr.y + 6, sw, 24}
+				sr := Rect{bx - sw, rr.y + 13, sw, 24}
 				draw_ff_button(dl, sr, sl, .Ghost, th, .Compact, is_top && rect_contains(sr, mx, my), false, false)
 				g_accp.signin_r[i] = sr
 				bx = sr.x - 4
@@ -368,7 +414,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			if !active && a.has_login {
 				ul := atr(loc, .Use)
 				uw := measure_text(ul, 12.0, .Regular) + 20
-				ur := Rect{bx - uw, rr.y + 6, uw, 24}
+				ur := Rect{bx - uw, rr.y + 13, uw, 24}
 				draw_ff_button(dl, ur, ul, .Ghost, th, .Compact, is_top && rect_contains(ur, mx, my), false, false)
 				g_accp.use_r[i] = ur
 				bx = ur.x - 4
@@ -376,7 +422,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			if hov && !a.builtin {
 				rl := atr(loc, .Remove)
 				rw := measure_text(rl, 12.0, .Regular) + 20
-				xr := Rect{bx - rw, rr.y + 6, rw, 24}
+				xr := Rect{bx - rw, rr.y + 13, rw, 24}
 				xh := rect_contains(xr, mx, my)
 				if xh do draw_rect(dl, xr, th.active_fill, 7.0)
 				draw_text_centered_y(dl, rl, xr.x + 10, xr, 12.0, xh ? th.text : th.text_muted, .Regular)
@@ -387,16 +433,17 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 		y += 14
 	}
 
-	// One add button per agent, with its brand icon, centered and wrapping cleanly when narrow.
-	add_ids := [7]Acc_Str{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}
+	// One add button per agent: brand icon, provider name and a trailing plus, centered and
+	// wrapping cleanly when narrow.
 	add_provs := [7]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}
 	ADD_PAD :: f32(10.0)
 	ADD_LOGO :: f32(14.0)
+	ADD_PLUS :: f32(12.0)
 	ADD_GAP :: f32(6.0)
 	ADD_SPACE :: f32(8.0)
 	add_w: [7]f32
 	for k in 0 ..< 7 {
-		add_w[k] = ADD_PAD + ADD_LOGO + ADD_GAP + measure_text(atr(loc, add_ids[k]), 12.5, .Regular) + ADD_PAD
+		add_w[k] = ADD_PAD + ADD_LOGO + ADD_GAP + measure_text(account_provider_label(loc, add_provs[k]), 12.5, .Regular) + ADD_GAP + ADD_PLUS + ADD_PAD
 	}
 	row_items: [7][7]int
 	row_n: [7]int
@@ -423,10 +470,14 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			g_accp.add_r[k] = br
 			hov := is_top && rect_contains(br, mx, my)
 			draw_rect(dl, br, hov ? th.hover_fill : Color{0, 0, 0, 0}, 15.0, hov ? th.border_strong : th.border, 1.0)
-			draw_ui_icon(dl, .Plus, br.x + ADD_PAD + ADD_LOGO * 0.5, br.y + 15.0, 12.0, th.text)
+			if logo := account_provider_logo(add_provs[k]); logo >= 0 {
+				draw_agent_logo(dl, logo, br.x + ADD_PAD + ADD_LOGO * 0.5, br.y + 15.0, 14.0, agent_logo_tint(logo, th))
+			}
+			plus_cx := br.x + br.w - ADD_PAD - ADD_PLUS * 0.5
+			draw_ui_icon(dl, .Plus, plus_cx, br.y + 15.0, 12.0, hov ? th.text : th.text_muted)
 			tx := br.x + ADD_PAD + ADD_LOGO + ADD_GAP
-			tw := max(0.0, br.w - (tx - br.x) - ADD_PAD)
-			draw_text_ellipsized(dl, atr(loc, add_ids[k]), tx, Rect{tx, br.y, tw, 30.0}, tw, 12.5, th.text, .Regular)
+			tw := max(0.0, plus_cx - ADD_PLUS * 0.5 - tx - ADD_GAP)
+			draw_text_ellipsized(dl, account_provider_label(loc, add_provs[k]), tx, Rect{tx, br.y, tw, 30.0}, tw, 12.5, th.text, .Regular)
 			bx += br.w + ADD_SPACE
 		}
 		y += 38
