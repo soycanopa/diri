@@ -182,6 +182,19 @@ account_provider_label :: proc(loc: Locale, p: Account_Provider) -> string {
 	return atr(loc, account_provider_label_id(p))
 }
 
+account_provider_add_label_id :: proc(p: Account_Provider) -> Acc_Str {
+	switch p {
+	case .Claude: return .Add_Claude
+	case .Codex: return .Add_Codex
+	case .Antigravity: return .Add_Antigravity
+	case .Grok: return .Add_Grok
+	case .OpenCode: return .Add_OpenCode
+	case .Muse: return .Add_Muse
+	case .MiniMax: return .Add_MiniMax
+	}
+	return .Add_Account
+}
+
 // Live plan windows of the login in use, from the limits the app already reads (limits.odin).
 @(private = "file")
 acc_live_windows :: proc(p: Account_Provider, now: i64) -> string {
@@ -332,7 +345,15 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 		else if p == .OpenCode do p_lbl = .OpenCode
 		else if p == .Muse do p_lbl = .Muse
 		else if p == .MiniMax do p_lbl = .MiniMax
-		draw_text_ellipsized(dl, atr(loc, p_lbl), px, Rect{px, y, pw, 20}, pw, 12.0, th.text_muted, .Regular)
+		draw_text_ellipsized(dl, atr(loc, p_lbl), px, Rect{px, y, max(40.0, pw - 34.0), 20}, max(40.0, pw - 34.0), 12.0, th.text_muted, .Regular)
+		// A compact plus beside the provider heading adds another login + slot for this agent.
+		plus_sz := f32(26.0)
+		pr := Rect{px + pw - plus_sz, y - 4.0, plus_sz, plus_sz}
+		phov := is_top && rect_contains(pr, mx, my)
+		if phov do draw_rect(dl, pr, th.hover_fill, 9.0, th.border_strong, 1.0)
+		draw_ui_icon(dl, .Plus, pr.x + plus_sz * 0.5, pr.y + plus_sz * 0.5, 13.0, phov ? th.text : th.text_muted)
+		tip(pr, atr(loc, account_provider_add_label_id(p)), "", 6000, !is_top)
+		g_accp.add_r[int(p)] = pr
 		y += 24
 		for &a in s.accounts {
 			if a.provider != p || g_accp.count >= ACC_ROWS_MAX do continue
@@ -433,8 +454,8 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 		y += 14
 	}
 
-	// One add button per agent: brand icon, provider name and a trailing plus, centered and
-	// wrapping cleanly when narrow.
+	// Providers still without an account get a compact add button (brand icon, provider name
+	// and trailing plus); once one is added its button disappears and the heading's + takes over.
 	add_provs := [7]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}
 	ADD_PAD :: f32(10.0)
 	ADD_LOGO :: f32(14.0)
@@ -449,7 +470,9 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	row_n: [7]int
 	row := 0
 	cur_w: f32 = 0
+	add_n := 0
 	for k in 0 ..< 7 {
+		if accounts_count(s, add_provs[k]) > 0 do continue
 		w := add_w[k]
 		if row_n[row] > 0 && cur_w + ADD_SPACE + w > pw {
 			row += 1
@@ -457,30 +480,33 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 		}
 		row_items[row][row_n[row]] = k
 		row_n[row] += 1
+		add_n += 1
 		cur_w += (row_n[row] > 1 ? ADD_SPACE : 0) + w
 	}
-	for r in 0 ..< row + 1 {
-		n := row_n[r]
-		total_w: f32 = 0
-		for j in 0 ..< n do total_w += add_w[row_items[r][j]] + (j > 0 ? ADD_SPACE : 0)
-		bx := px + max(0.0, (pw - total_w) * 0.5)
-		for j in 0 ..< n {
-			k := row_items[r][j]
-			br := Rect{bx, y, add_w[k], 30}
-			g_accp.add_r[k] = br
-			hov := is_top && rect_contains(br, mx, my)
-			draw_rect(dl, br, hov ? th.hover_fill : Color{0, 0, 0, 0}, 15.0, hov ? th.border_strong : th.border, 1.0)
-			if logo := account_provider_logo(add_provs[k]); logo >= 0 {
-				draw_agent_logo(dl, logo, br.x + ADD_PAD + ADD_LOGO * 0.5, br.y + 15.0, 14.0, agent_logo_tint(logo, th))
+	if add_n > 0 {
+		for r in 0 ..< row + 1 {
+			n := row_n[r]
+			total_w: f32 = 0
+			for j in 0 ..< n do total_w += add_w[row_items[r][j]] + (j > 0 ? ADD_SPACE : 0)
+			bx := px + max(0.0, (pw - total_w) * 0.5)
+			for j in 0 ..< n {
+				k := row_items[r][j]
+				br := Rect{bx, y, add_w[k], 30}
+				g_accp.add_r[k] = br
+				hov := is_top && rect_contains(br, mx, my)
+				draw_rect(dl, br, hov ? th.hover_fill : Color{0, 0, 0, 0}, 15.0, hov ? th.border_strong : th.border, 1.0)
+				if logo := account_provider_logo(add_provs[k]); logo >= 0 {
+					draw_agent_logo(dl, logo, br.x + ADD_PAD + ADD_LOGO * 0.5, br.y + 15.0, 14.0, agent_logo_tint(logo, th))
+				}
+				plus_cx := br.x + br.w - ADD_PAD - ADD_PLUS * 0.5
+				draw_ui_icon(dl, .Plus, plus_cx, br.y + 15.0, 12.0, hov ? th.text : th.text_muted)
+				tx := br.x + ADD_PAD + ADD_LOGO + ADD_GAP
+				tw := max(0.0, plus_cx - ADD_PLUS * 0.5 - tx - ADD_GAP)
+				draw_text_ellipsized(dl, account_provider_label(loc, add_provs[k]), tx, Rect{tx, br.y, tw, 30.0}, tw, 12.5, th.text, .Regular)
+				bx += br.w + ADD_SPACE
 			}
-			plus_cx := br.x + br.w - ADD_PAD - ADD_PLUS * 0.5
-			draw_ui_icon(dl, .Plus, plus_cx, br.y + 15.0, 12.0, hov ? th.text : th.text_muted)
-			tx := br.x + ADD_PAD + ADD_LOGO + ADD_GAP
-			tw := max(0.0, plus_cx - ADD_PLUS * 0.5 - tx - ADD_GAP)
-			draw_text_ellipsized(dl, account_provider_label(loc, add_provs[k]), tx, Rect{tx, br.y, tw, 30.0}, tw, 12.5, th.text, .Regular)
-			bx += br.w + ADD_SPACE
+			y += 38
 		}
-		y += 38
 	}
 	return
 }
