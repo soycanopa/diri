@@ -191,8 +191,14 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	x := tr.x + tr.w - 6
 	sc_frame(Event{kind = .Mouse_Down, x = x, y = tr.y + tr.h * 0.5, key = Key_Code(1)})
 	for _ in 0 ..< 12 {sc_frame(); g(&gif)}
+	sc_shot("03b-max")
+	sc_settle(30)
+	sc_shot("03c-max-settled")
 	testing.expect_value(t, effort_selected(.Claude), opts[n - 1])
 	testing.expect(t, g_app.beh.overlay_count > 0, "the menu stays open")
+	sc_key(.Right)
+	sc_settle(5)
+	testing.expect_value(t, effort_selected(.Claude), opts[n - 1]) // already at the model's top level
 	// Drag left while pressed: it follows the pointer and snaps to levels.
 	for i in 1 ..= 16 {
 		sc_frame(Event{kind = .Mouse_Move, x = x + (tr.x + tr.w * 0.36 - x) * f32(i) / 16, y = tr.y + tr.h * 0.5})

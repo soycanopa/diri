@@ -608,6 +608,38 @@ STATIC float4 shade(float2 local, float2 screen, float2 uv, float2 half_size, fl
         return float4(color.rgb * a, a);
     }
     if (kind > 22.5 && kind < 23.5) return face_shade(local, half_size, color, uv, border, shape.z);
+    if (kind > 26.5 && kind < 27.5) { // dithered effort-fill track (model_picker.odin): uv.x fill, uv.y phase, color.r max, color.g flash, color.a alpha
+        float d = box(local, half_size, shape.x);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) return none;
+        float t = saturate((local.x + half_size.x) / max(half_size.x * 2.0, 1.0));
+        float edge = -half_size.x + uv.x * half_size.x * 2.0;
+        float fill_cov = uv.x >= 0.999 ? 1.0 : 1.0 - smoothstep(edge - 0.8, edge + 0.8, local.x);
+        if (fill_cov <= 0.001) return none;
+        float3 green = float3(0.24, 0.89, 0.67);
+        float3 cyan = float3(0.12, 0.78, 0.95);
+        float3 blue = float3(0.20, 0.49, 1.00);
+        float3 col = t < 0.5 ? mix(green, cyan, t * 2.0) : mix(cyan, blue, (t - 0.5) * 2.0);
+        float2 cell = floor(screen);
+        float n = fract(52.9829189 * fract(dot(cell, float2(0.06711056, 0.00583715))));
+        float tw = fract(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);
+        float mx = saturate(color.r);
+        float sparkle = smoothstep(0.935, 0.995, tw) * (0.55 + 0.45 * sin(uv.y * 4.0 + tw * 40.0));
+        col = saturate(col + float3(0.55, 0.68, 0.62) * sparkle * (0.35 + 0.45 * mx));
+        float flash = saturate(color.g);
+        if (flash > 0.001) {
+            float dx = (t - flash) / 0.16;
+            float band = exp(-dx * dx) * sin(flash * 3.14159265);
+            col = mix(col, float3(1.0), band * 0.55);
+        }
+        col = saturate(col * (1.0 + 0.10 * mx) + float3(0.06, 0.08, 0.07) * mx);
+        float levels = 6.0;
+        col = floor(col * levels + n) / levels;
+        float a = cov * fill_cov * color.a;
+        if (a < 0.002) return none;
+        return float4(col * a, a);
+    }
     if (kind > 10.5) { // film grain
         if (shape.x <= 0.0) cov = 1.0;
         float2 cell = uv.y > 0.0 ? floor(screen / uv.y) : floor(pixel);

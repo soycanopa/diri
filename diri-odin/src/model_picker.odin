@@ -30,6 +30,8 @@ PICKER_OPEN_S   :: 0.08
 PICKER_CLOSE_S  :: 0.06
 PICKER_SLIDE_S  :: 0.16
 PICKER_KNOB_S   :: 0.16
+PICKER_MAX_GLOW_S :: 0.18
+PICKER_MAX_FLASH_S :: 0.55
 PICKER_BUBBLE_S :: 0.08
 PICKER_BUBBLE_DELAY :: 0.1
 
@@ -75,6 +77,11 @@ Model_Picker :: struct {
 	knob:      Spring, // handle, 0..1 along the track
 	knob_set:  bool,
 	pressed:   bool,
+	fill_phase: f32,   // dither shimmer clock while the fill is moving
+	max_glow:   Spring, // persistent glow at the model's top level
+	max_flash:  f32,    // one-shot sheen progress 0..1 when landing on the top level
+	max_flash_on: bool,
+	was_max:    bool,
 	hover_k:   int, // step under the pointer, -1 = none
 	hover_in:  f32, // seconds the pointer has been over the track
 	bubble:    Spring,
@@ -1313,6 +1320,20 @@ draw_picker_name :: proc(dl: ^Draw_List, name: string, mask: u64, x: f32, rr: Re
 	}
 }
 
+// Dithered green->cyan->blue fill for the effort track (shader.metal / quad.shader kind 27).
+@(private = "file")
+draw_picker_fill :: proc(dl: ^Draw_List, track: Rect, rad, fill, alpha, phase, max_glow, flash: f32) {
+	if fill <= 0.001 || alpha <= 0.001 do return
+	draw_push(dl, Quad{
+		x = track.x, y = track.y, w = track.w, h = track.h,
+		r = max_glow, g = flash, b = 1, a = alpha,
+		corner_radius = rad,
+		kind = 27,
+		u0 = fill, v0 = phase,
+		u1 = fill, v1 = phase,
+	})
+}
+
 // Intelligence: the chosen model's reasoning levels on a track. Label left, level right, a thin
 // handle where the fill ends; hovering previews a level with a bubble over it.
 @(private = "file")
@@ -1323,30 +1344,50 @@ draw_picker_slider :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, m
 	if steps == 0 || track.w <= 0 do return
 	k := picker_cur_step(spec, opts, steps)
 	want := f32(k) / f32(steps - 1)
+	at_max := steps > 1 && k == steps - 1
 	if !p.knob_set {
 		p.knob = spring_init(want)
+		p.max_glow = spring_init(at_max ? 1 : 0)
+		p.was_max = at_max
 		p.knob_set = true
 	}
+	if at_max && !p.was_max {
+		p.max_flash_on = true
+		p.max_flash = 0
+	}
+	if !at_max {
+		p.max_flash_on = false
+		p.max_flash = 0
+	}
+	p.was_max = at_max
+	if p.max_flash_on {
+		p.max_flash += dt / PICKER_MAX_FLASH_S
+		if p.max_flash >= 1 {
+			p.max_flash = 0
+			p.max_flash_on = false
+		}
+		anim = true
+	}
+	p.max_glow.target = at_max ? 1 : 0
+	glow_anim := spring_step(&p.max_glow, dt, PICKER_MAX_GLOW_S)
+	anim |= glow_anim
 	if !p.pressed do p.knob.target = want // pressed: the press point, or the pointer while dragging
-	anim |= spring_step(&p.knob, dt, PICKER_KNOB_S)
+	knob_anim := spring_step(&p.knob, dt, PICKER_KNOB_S)
+	anim |= knob_anim
+	if knob_anim || glow_anim || p.pressed || p.max_flash_on {
+		p.fill_phase += dt
+		anim = true
+	}
 	hov := picker_slider_hit(track, mx, my) && p.hover_k >= 0
 	if !hov do p.hover_k = -1
 	rad: f32 = 10
 	hx := track.x + PICKER_SL_INSET + p.knob.value * (track.w - PICKER_SL_INSET * 2)
 	draw_rect(dl, track, th.hover_fill, rad)
-	fill := th.hover_fill
-	fill[3] *= 1.9
-	fill_to :: proc(dl: ^Draw_List, track: Rect, x: f32, c: Color, rad: f32) {
-		old := clip_push(dl, Rect{track.x, track.y, max(0, x - track.x), track.h})
-		draw_rect(dl, Rect{track.x, track.y, x - track.x + rad * 2, track.h}, c, rad)
-		dl.clip = old
-	}
 	if hov && !p.pressed && p.hover_k > k {
-		pre := fill
-		pre[3] *= 0.4
-		fill_to(dl, track, track.x + track.w * f32(p.hover_k) / f32(steps - 1), pre, rad)
+		prev := f32(p.hover_k) / f32(steps - 1)
+		draw_picker_fill(dl, track, rad, prev, 0.38, p.fill_phase, 0, 0)
 	}
-	fill_to(dl, track, track.x + track.w * p.knob.value, fill, rad) // empty at the bottom level, full at the top
+	draw_picker_fill(dl, track, rad, clamp(p.knob.value, 0, 1), 1.0, p.fill_phase, clamp(p.max_glow.value, 0, 1), p.max_flash_on ? p.max_flash : 0)
 
 	label := "Intelligence"
 	value := effort_label(opts[k])

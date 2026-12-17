@@ -955,6 +955,43 @@ static inline float4 diri_shade(
         return float4(rgb * a, a);
     }
 
+    // Kind 27: dithered effort-fill track (model_picker.odin). uv.x = fill fraction 0..1,
+    // uv.y = shimmer phase; color.r = persistent max state, color.g = one-shot max flash,
+    // color.a = opacity (hover preview / selected fill). The gradient is green -> cyan -> blue,
+    // quantized with interleaved-gradient-noise dithering and tiny twinkling dots.
+    if (in.kind > 26.5 && in.kind < 27.5) {
+        float d = sd_rounded_box(in.local_pos, in.half_size, in.radius);
+        float aa = max(fwidth(d), 0.5);
+        float cov = 1.0 - smoothstep(-aa * 0.5, aa * 0.5, d);
+        if (cov < 0.002) discard_fragment();
+        float t = saturate((in.local_pos.x + in.half_size.x) / max(in.half_size.x * 2.0, 1.0));
+        float edge = -in.half_size.x + in.uv.x * in.half_size.x * 2.0;
+        float fill_cov = in.uv.x >= 0.999 ? 1.0 : 1.0 - smoothstep(edge - 0.8, edge + 0.8, in.local_pos.x);
+        if (fill_cov <= 0.001) discard_fragment();
+        float3 green = float3(0.24, 0.89, 0.67);
+        float3 cyan = float3(0.12, 0.78, 0.95);
+        float3 blue = float3(0.20, 0.49, 1.00);
+        float3 col = t < 0.5 ? mix(green, cyan, t * 2.0) : mix(cyan, blue, (t - 0.5) * 2.0);
+        float2 cell = floor(in.screen_pos);
+        float n = fract(52.9829189 * fract(dot(cell, float2(0.06711056, 0.00583715))));
+        float tw = fract(sin(dot(cell, float2(12.9898, 78.233))) * 43758.5453);
+        float mx = saturate(in.color.r);
+        float sparkle = smoothstep(0.935, 0.995, tw) * (0.55 + 0.45 * sin(in.uv.y * 4.0 + tw * 40.0));
+        col = saturate(col + float3(0.55, 0.68, 0.62) * sparkle * (0.35 + 0.45 * mx));
+        float flash = saturate(in.color.g);
+        if (flash > 0.001) {
+            float dx = (t - flash) / 0.16;
+            float band = exp(-dx * dx) * sin(flash * 3.14159265);
+            col = mix(col, float3(1.0), band * 0.55);
+        }
+        col = saturate(col * (1.0 + 0.10 * mx) + float3(0.06, 0.08, 0.07) * mx);
+        float levels = 6.0;
+        col = floor(col * levels + n) / levels;
+        float a = cov * fill_cov * in.color.a;
+        if (a < 0.002) discard_fragment();
+        return float4(col * a, a);
+    }
+
     // Kind 24: an alpha mask from the image atlas, tinted with color (the screensaver's mark).
     if (in.kind > 23.5 && in.kind < 24.5) {
         float m = img_atlas.sample(img_samp, in.uv).a;
