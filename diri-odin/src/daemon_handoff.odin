@@ -336,6 +336,11 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	append(&fds, ..g_dterm_handoff_fds[:]) // parked by daemon_handoff_write_json
 	for fd in fds do diri_fd_set_cloexec(fd, 0)
 
+	// The phone gateway (and its bundled Tailcat helper) is not handed across exec: stop it
+	// cleanly so the new daemon starts one fresh helper instead of leaving an orphan behind.
+	phone_was_running := phone_running()
+	if phone_was_running do phone_stop()
+
 	target := len(g_handoff_exec_override) > 0 ? g_handoff_exec_override : exe
 	argv := make([dynamic]cstring, 0, 10, context.temp_allocator)
 	append(&argv, strings.clone_to_cstring(target, context.temp_allocator))
@@ -356,6 +361,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	for fd in fds do diri_fd_set_cloexec(fd, 1)
 	dterm_handoff_unpark()
 	diri_unlink_file(cpath)
+	if phone_was_running do _ = phone_start(d)
 	return fmt.tprintf("couldn't start %s (errno %d)", target, errno), false
 }
 

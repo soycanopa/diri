@@ -253,18 +253,30 @@ test_phone_first_run_follows_1_0 :: proc(t: ^testing.T) {
 		return g_phone_cfg
 	}
 	c := load(dir)
-	testing.expect(t, !c.enabled && !c.tailnet) // never used in 1.0: off
+	testing.expect(t, !c.enabled && !c.tailnet && c.transport == .Tailcat) // never used in 1.0: off, built-in tunnel
 	delete(c.path)
 	_ = phone_token_ensure()
 	_ = os.write_entire_file(fmt.tprintf("%s/prefs.json", dir), transmute([]u8)string(`{"phoneTailnetIdentity":true}`))
 	c = load(dir)
-	testing.expect(t, c.enabled && c.tailnet)
+	testing.expect(t, c.enabled && c.tailnet && c.transport == .Tailscale)
 	g_phone_cfg.enabled = false
 	phone_config_save()
 	delete(c.path)
 	c = load(dir)
-	testing.expect(t, !c.enabled && c.tailnet) // the user's own choice wins from then on
+	testing.expect(t, !c.enabled && c.tailnet && c.transport == .Tailscale) // the user's own choice wins from then on
 	delete(c.path)
+	// An explicit transport field round-trips without depending on the legacy identity prefs.
+	g_phone_cfg = {}
+	g_phone_cfg.path = fmt.tprintf("%s/phone.json", dir)
+	g_phone_cfg.transport = .Tailscale
+	g_phone_cfg.enabled = true
+	phone_config_save()
+	c = load(dir)
+	testing.expect(t, c.enabled && c.transport == .Tailscale)
+	delete(c.path)
+	testing.expect_value(t, phone_transport_name(.Tailcat), "tailcat")
+	p, ok := phone_transport_parse("tailscale")
+	testing.expect(t, ok && p == .Tailscale)
 }
 
 @(test)
@@ -903,4 +915,38 @@ test_phone_triage_subagents_and_usage :: proc(t: ^testing.T) {
 	uj := phone_usage_json(&var_u)
 	testing.expect(t, strings.contains(uj, `"costUsd":1.2500`))
 	testing.expect(t, strings.contains(uj, `"Claude Code"`))
+}
+
+@(test)
+test_phone_tailcat_pairing_link_and_fallback :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("tclink")
+	defer scratch_end(dir)
+	saved_cfg := g_phone_cfg
+	defer g_phone_cfg = saved_cfg
+	saved_state := sync.atomic_load(&g_phone.state)
+	saved_addr := sync.atomic_load(&g_phone.addr)
+	saved_port := sync.atomic_load(&g_phone.port)
+	defer {
+		sync.atomic_store(&g_phone.state, saved_state)
+		sync.atomic_store(&g_phone.addr, saved_addr)
+		sync.atomic_store(&g_phone.port, saved_port)
+		phone_tailcat_set_addr("")
+	}
+	testing.expect(t, phone_token_rotate(), "token")
+	g_phone_cfg = {loaded = true, enabled = true, transport = .Tailcat}
+	sync.atomic_store(&g_phone.state, .On)
+	phone_tailcat_set_addr("tcTESTADDRESS")
+	link := phone_pairing_link()
+	testing.expect(t, strings.has_prefix(link, "diri://pair?transport=tailcat&address=tcTESTADDRESS&port=7380&token="), link)
+	px := make([]u8, PHONE_QR_MAX * PHONE_QR_MAX, context.temp_allocator)
+	n := int(diri_os_qr_modules(raw_data(link), i32(len(link)), &px[0], i32(len(px))))
+	testing.expect(t, n > 0 && n <= PHONE_QR_MAX, "tailcat pairing link fits the QR view")
+
+	g_phone_cfg.transport = .Tailscale
+	g_phone_cfg.tailnet = false
+	sync.atomic_store(&g_phone.addr, 0x64400009)
+	sync.atomic_store(&g_phone.port, PHONE_PORT)
+	link = phone_pairing_link()
+	testing.expect(t, strings.has_prefix(link, "http://100.64.0.9:7380/?token="), link)
 }

@@ -33,6 +33,23 @@ PHONE_BEAT_MS    :: 15_000 // SSE keep-alive comment, and how often a stream re-
 PHONE_SEND_MS    :: 20_000
 PHONE_LEDGER_MAX :: 512
 
+Phone_Transport :: enum u8 {
+	Tailcat,  // built-in userspace tunnel (the default)
+	Tailscale, // existing Tailscale tailnet fallback
+}
+
+phone_transport_name :: proc(t: Phone_Transport) -> string {
+	return t == .Tailscale ? "tailscale" : "tailcat"
+}
+
+phone_transport_parse :: proc(s: string) -> (Phone_Transport, bool) {
+	switch strings.to_lower(strings.trim_space(s), context.temp_allocator) {
+	case "tailcat":  return .Tailcat, true
+	case "tailscale": return .Tailscale, true
+	}
+	return .Tailcat, false
+}
+
 Phone_State :: enum u8 {
 	Off,
 	Starting,
@@ -113,7 +130,8 @@ g_phone: Phone_Service
 Phone_Config :: struct {
 	loaded:     bool,
 	enabled:    bool,
-	tailnet:    bool,
+	transport:  Phone_Transport,
+	tailnet:    bool, // Tailscale mode only: identify devices with Tailscale
 	read_aloud: bool,
 	path:       string,
 }
@@ -167,6 +185,13 @@ phone_config_load :: proc(state_path: string) {
 				c.enabled = json_obj_bool(o, "enabled", false)
 				c.tailnet = json_obj_bool(o, "tailnet_identity", false)
 				c.read_aloud = json_obj_bool(o, "read_aloud", false)
+				if ts := json_obj_str(o, "transport", ""); len(ts) > 0 {
+					if t, tok := phone_transport_parse(ts); tok do c.transport = t
+				} else {
+					// Existing Tailscale-identity installs keep their fallback path; everyone else
+					// moves to the built-in tunnel now that it is the default.
+					c.transport = c.tailnet ? .Tailscale : .Tailcat
+				}
 				return
 			}
 		}
@@ -176,6 +201,7 @@ phone_config_load :: proc(state_path: string) {
 	_, has_token := phone_token_load()
 	c.enabled = has_token || len(phone_devices_load()) > 0
 	c.tailnet = phone_1_0_tailnet_pref()
+	c.transport = c.tailnet ? .Tailscale : .Tailcat
 }
 
 // 1.0's "Identify devices with Tailscale" (its GUI prefs, then the older copy in the state folder).
@@ -199,7 +225,7 @@ phone_1_0_tailnet_pref :: proc() -> bool {
 phone_config_save :: proc() {
 	c := &g_phone_cfg
 	if len(c.path) == 0 do return
-	s := fmt.tprintf("{{\"version\":1,\"enabled\":%v,\"tailnet_identity\":%v,\"read_aloud\":%v}}\n", c.enabled, c.tailnet, c.read_aloud)
+	s := fmt.tprintf("{{\"version\":1,\"enabled\":%v,\"transport\":\"%s\",\"tailnet_identity\":%v,\"read_aloud\":%v}}\n", c.enabled, phone_transport_name(c.transport), c.tailnet, c.read_aloud)
 	_ = diri_atomic_write_file(strings.clone_to_cstring(c.path, context.temp_allocator), raw_data(s), i32(len(s)))
 }
 
@@ -227,7 +253,8 @@ phone_start :: proc(d: ^Daemon) -> bool {
 	// one it has. Stays well under 2^53.
 	s.seq = max(s.seq, u64(time.to_unix_nanoseconds(time.now()) / 1_000_000) * 1024)
 	s.list_ver = 1
-	s.tailnet = g_phone_cfg.tailnet
+	s.tailnet = g_phone_cfg.transport == .Tailscale && g_phone_cfg.tailnet
+	phone_tailcat_set_addr("")
 	s.state = .Starting
 	s.stopping = false
 	s.closed_q = false
@@ -252,6 +279,7 @@ phone_stop :: proc() {
 	thread.join(s.sup)
 	thread.destroy(s.sup)
 	s.sup = nil
+	phone_tailcat_stop()
 	for {
 		phone_fail_calls()
 		sync.mutex_lock(&s.conns_mu)
@@ -487,7 +515,6 @@ phone_handoff_adopt :: proc(root: json.Object) {
 
 // ── Supervisor ───────────────────────────────────────────────────────────────
 
-@(private = "file")
 set_state :: proc(st: Phone_State) {
 	if sync.atomic_exchange(&g_phone.state, st) != st do phone_wake_fd(g_phone.main_w)
 }
@@ -559,6 +586,20 @@ rebind :: proc(lfd: ^i32) -> (retry_ms: int) {
 		return 500
 	}
 	when ODIN_TEST do return 0 // tests only ever listen on loopback
+	if g_phone_cfg.transport == .Tailcat {
+		if lfd^ >= 0 do return 0
+		fd := diri_phone_listen(0x7F000001, 0)
+		if fd < 0 {
+			set_state(fd == -2 ? .Port_Busy : .Failed)
+			return 500
+		}
+		lfd^ = fd
+		sync.atomic_store(&s.addr, 0x7F000001)
+		sync.atomic_store(&s.port, diri_phone_local_port(fd))
+		set_state(.Starting)
+		if !phone_tailcat_start() do set_state(.Failed)
+		return 0
+	}
 	cands: [8]u32
 	n := diri_phone_candidates(&cands[0], len(cands))
 	cur := sync.atomic_load(&s.addr)

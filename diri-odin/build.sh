@@ -175,9 +175,18 @@ if ! has_archs build/cua/diri-cua || [[ -n "$(find cua/src cua/shims -type f -ne
 fi
 
 if [[ "${build_app}" -eq 1 ]]; then
+    if [[ ! -x build/tailcat && "${DIRI_SKIP_TAILCAT_BUILD:-}" != "1" ]]; then
+        scripts/build_tailcat.sh || echo "warning: build/tailcat missing; Phone access will not bundle the built-in tunnel" >&2
+    fi
     app_dir="build/Diri Odin.app"
     mkdir -p "${app_dir}/Contents/MacOS" "${app_dir}/Contents/Resources" "${app_dir}/Contents/Frameworks"
     cp build/diri-odin "${app_dir}/Contents/MacOS/diri-odin"
+    # Built-in phone tunnel helper (scripts/build_tailcat.sh). Optional for non-phone builds.
+    rm -f "${app_dir}/Contents/MacOS/tailcat"
+    if [[ -x build/tailcat ]]; then
+        cp build/tailcat "${app_dir}/Contents/MacOS/tailcat"
+        chmod +x "${app_dir}/Contents/MacOS/tailcat"
+    fi
     rm -rf "${app_dir}/Contents/Resources/host"
     cp -R build/host "${app_dir}/Contents/Resources/host"
     rm -rf "${app_dir}/Contents/Resources/cua"

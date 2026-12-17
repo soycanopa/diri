@@ -52,9 +52,14 @@ state_name :: proc(s: Phone_State) -> string {
 phone_pairing_link :: proc() -> string {
 	if sync.atomic_load(&g_phone.state) != .On do return ""
 	key, ok := "", false
-	if g_phone_cfg.tailnet do key, ok = phone_pairing_current()
+	if g_phone_cfg.transport == .Tailscale && g_phone_cfg.tailnet do key, ok = phone_pairing_current()
 	else do key, ok = phone_token_load()
 	if !ok do return ""
+	if g_phone_cfg.transport == .Tailcat {
+		addr, aok := phone_tailcat_address()
+		if !aok do return ""
+		return fmt.tprintf("diri://pair?transport=tailcat&address=%s&port=%d&token=%s", addr, PHONE_TAILCAT_PORT, key)
+	}
 	return fmt.tprintf("http://%s:%d/?token=%s", phone_ip_string(sync.atomic_load(&g_phone.addr)), sync.atomic_load(&g_phone.port), key)
 }
 
@@ -73,8 +78,19 @@ phone_daemon_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object
 		if v, has := obj["tailnet"].(json.Boolean); has && bool(v) != c.tailnet {
 			c.tailnet = bool(v)
 			phone_config_save()
-			sync.atomic_store(&g_phone.tailnet, c.tailnet)
+			sync.atomic_store(&g_phone.tailnet, c.transport == .Tailscale && c.tailnet)
 			if phone_running() do phone_auth_changed()
+		}
+		if v, has := obj["transport"].(json.String); has {
+			if t, tok := phone_transport_parse(string(v)); tok && t != c.transport {
+				c.transport = t
+				phone_config_save()
+				sync.atomic_store(&g_phone.tailnet, c.transport == .Tailscale && c.tailnet)
+				if phone_running() {
+					phone_stop()
+					if c.enabled do _ = phone_start(d)
+				}
+			}
 		}
 	case "phone_rotate":
 		if phone_token_rotate() && phone_running() do phone_auth_changed()
@@ -83,10 +99,10 @@ phone_daemon_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.Object
 	}
 	g_phone_told = sync.atomic_load(&g_phone.state)
 	sb := strings.builder_make(context.temp_allocator)
-	fmt.sbprintf(&sb, `{{"ev":"phone_state","enabled":%v,"tailnet":%v,"state":"%s","link":`, g_phone_cfg.enabled, g_phone_cfg.tailnet, state_name(g_phone_told))
+	fmt.sbprintf(&sb, `{{"ev":"phone_state","enabled":%v,"tailnet":%v,"transport":"%s","state":"%s","link":`, g_phone_cfg.enabled, g_phone_cfg.tailnet, phone_transport_name(g_phone_cfg.transport), state_name(g_phone_told))
 	json_write_str(&sb, phone_pairing_link())
 	strings.write_string(&sb, `,"devices":[`)
-	if g_phone_cfg.tailnet do for dev, i in phone_devices_load() {
+	if g_phone_cfg.transport == .Tailscale && g_phone_cfg.tailnet do for dev, i in phone_devices_load() {
 		if i > 0 do strings.write_byte(&sb, ',')
 		strings.write_string(&sb, `{"id":`)
 		json_write_str(&sb, dev.id)
@@ -120,10 +136,11 @@ phone_qr_make :: proc(q: ^Phone_Qr, link: string) {
 }
 
 Phone_Settings_View :: struct {
-	known:    bool,
-	enabled:  bool,
-	tailnet:  bool,
-	state:    Phone_State,
+	known:     bool,
+	enabled:   bool,
+	transport: Phone_Transport,
+	tailnet:   bool,
+	state:     Phone_State,
 	link:     string, // heap
 	devices:  [dynamic]Phone_Set_Device,
 	qr:       Phone_Qr, // the pairing link
@@ -135,7 +152,7 @@ Phone_Settings_View :: struct {
 	copied_at: time.Tick,
 	confirm:  bool, // "Disconnect all iPhones" was clicked once
 	has_app:  bool, // Tailscale is installed
-	on_r, app_r, each_r, copy_r, reset_r, ts_r: Rect,
+	on_r, app_r, each_r, fallback_r, copy_r, reset_r, ts_r: Rect,
 	remove_r: [PHONE_SET_ROWS]Rect,
 }
 
@@ -150,6 +167,9 @@ phone_settings_event :: proc(ev: string, obj: json.Object) {
 	v.known = true
 	v.enabled = json_obj_bool(obj, "enabled", false)
 	v.tailnet = json_obj_bool(obj, "tailnet", false)
+	if ts := json_obj_str(obj, "transport", ""); len(ts) > 0 {
+		if t, ok := phone_transport_parse(ts); ok do v.transport = t
+	}
 	name := json_obj_str(obj, "state", "")
 	for s in Phone_State do if state_name(s) == name do v.state = s
 	if link := json_obj_str(obj, "link", ""); link != v.link {
@@ -177,13 +197,13 @@ phone_settings_refresh :: proc(app: ^App_State) {
 		v.has_app = os.exists("/Applications/Tailscale.app")
 	}
 	// A one-iPhone code runs out, so an open page renews it.
-	old := v.enabled && v.tailnet && time.duration_seconds(time.tick_diff(v.asked_at, now)) > 60
+	old := v.enabled && v.transport == .Tailscale && v.tailnet && time.duration_seconds(time.tick_diff(v.asked_at, now)) > 60
 	if reopened || v.stale || old {
 		v.stale = false
 		v.asked_at = now
 		_ = daemon_client_write_line(&app.client, `{"op":"phone_state"}`)
 	}
-	if v.enabled && v.tailnet do diri_os_request_render_after(60_100)
+	if v.enabled && v.transport == .Tailscale && v.tailnet do diri_os_request_render_after(60_100)
 }
 
 @(private = "file")
@@ -197,6 +217,9 @@ Pstr :: enum {
 	App_Note,
 	Scan,
 	Same,
+	Tailcat_Note,
+	Fallback,
+	Tip_Fallback,
 	Copy,
 	Copied,
 	Each,
@@ -225,6 +248,9 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 		.App_Note = "It installs with TestFlight, Apple's app for betas.",
 		.Scan = "In Diri on your iPhone, choose Scan pairing code and point it here.",
 		.Same = "Tailscale must be connected on both, with the same account.",
+		.Tailcat_Note = "Your iPhone reaches this Mac through Diri's private tunnel. No Tailscale app or account is needed.",
+		.Fallback = "Use Tailscale instead",
+		.Tip_Fallback = "Fallback through Tailscale. Both devices need Tailscale signed in with the same account.",
 		.Copy = "Copy link", .Copied = "Copied",
 		.Each = "Pair each iPhone on its own", .Tip_Each = "Each iPhone gets its own code and can be removed here. iPhones you already use have to scan again.",
 		.Once = "This code pairs one iPhone and runs out after 10 minutes.",
@@ -245,6 +271,9 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 		.App_Note = "Se instala con TestFlight, la app de Apple para versiones beta.",
 		.Scan = "En Diri en tu iPhone, elige «Scan pairing code» y apunta aquí.",
 		.Same = "Tailscale debe estar conectado en ambos, con la misma cuenta.",
+		.Tailcat_Note = "Tu iPhone llega a este Mac por el túnel privado de Diri. No necesitas la app ni una cuenta de Tailscale.",
+		.Fallback = "Usar Tailscale en su lugar",
+		.Tip_Fallback = "Conexión de respaldo por Tailscale. Ambos dispositivos necesitan Tailscale con la misma cuenta.",
 		.Copy = "Copiar enlace", .Copied = "Copiado",
 		.Each = "Enlazar cada iPhone por separado", .Tip_Each = "Cada iPhone usa su propio código y se puede quitar aquí. Los que ya usas tienen que escanear de nuevo.",
 		.Once = "Este código enlaza un iPhone y caduca a los 10 minutos.",
@@ -265,6 +294,9 @@ pstr :: proc(loc: Locale, s: Pstr) -> string {
 		.App_Note = "通过 TestFlight（Apple 的测试版应用）安装。",
 		.Scan = "在 iPhone 的 Diri 中选择“Scan pairing code”，对准这里。",
 		.Same = "两台设备都需连接 Tailscale，并使用同一账户。",
+		.Tailcat_Note = "iPhone 通过 Diri 的私有隧道连接这台 Mac，无需 Tailscale 应用或账户。",
+		.Fallback = "改用 Tailscale",
+		.Tip_Fallback = "通过 Tailscale 的备用连接。两台设备都需登录同一 Tailscale 账户。",
 		.Copy = "拷贝链接", .Copied = "已拷贝",
 		.Each = "每部 iPhone 单独配对", .Tip_Each = "每部 iPhone 使用自己的配对码，可在此移除。已在使用的 iPhone 需要重新扫描。",
 		.Once = "此码只能配对一部 iPhone，10 分钟后失效。",
@@ -356,7 +388,7 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 	phone_settings_refresh(app)
 	px, pw := pane.x + 28, max(260, pane.w - 56)
 	y := pane.y + 69
-	v.on_r, v.app_r, v.each_r, v.copy_r, v.reset_r, v.ts_r = {}, {}, {}, {}, {}, {}
+	v.on_r, v.app_r, v.each_r, v.fallback_r, v.copy_r, v.reset_r, v.ts_r = {}, {}, {}, {}, {}, {}, {}
 	v.remove_r = {}
 	if !v.known do return
 	hot :: proc(r: Rect, mx, my: f32, live: bool) -> bool {return live && rect_contains(r, mx, my)}
@@ -385,32 +417,47 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 
 	if v.state != .On {
 		msg := Pstr.Starting
-		#partial switch v.state {
-		case .No_Tailscale, .Signed_Out: msg = v.has_app || v.state == .Signed_Out ? .Off_Ts : .No_Ts
-		case .Port_Busy: msg = .Busy
-		case .Failed:    msg = .Failed
+		if v.transport == .Tailscale {
+			#partial switch v.state {
+			case .No_Tailscale, .Signed_Out: msg = v.has_app || v.state == .Signed_Out ? .Off_Ts : .No_Ts
+			case .Port_Busy: msg = .Busy
+			case .Failed:    msg = .Failed
+			}
+		} else if v.state == .Failed {
+			msg = .Failed
 		}
 		y = para(dl, pstr(loc, msg), px, y, min(pw, 440), 13, th.text_secondary) + 10
-		if msg == .Off_Ts && v.has_app || msg == .No_Ts {
+		if v.transport == .Tailscale && (msg == .Off_Ts && v.has_app || msg == .No_Ts) {
 			lbl := pstr(loc, msg == .No_Ts ? .Get_Ts : .Open_Ts)
 			v.ts_r = Rect{px, y, measure_text(lbl, 12.5, .Regular) + 28, 30}
 			draw_ff_button(dl, v.ts_r, lbl, .Outline, th, .Compact, hot(v.ts_r, mx, my, live), false, false)
 			y += 44
 		}
 	} else {
-		y = code_block(dl, v, &v.qr, pstr(loc, .Scan), pstr(loc, v.tailnet ? .Once : .Same), px, y, pw, loc, th, mx, my, live)
+		note := v.transport == .Tailcat ? pstr(loc, .Tailcat_Note) : pstr(loc, v.tailnet ? .Once : .Same)
+		y = code_block(dl, v, &v.qr, pstr(loc, .Scan), note, px, y, pw, loc, th, mx, my, live)
 	}
 
 	draw_rect(dl, Rect{px, y, pw, 1}, th.border)
 	y += 12
-	tr_ := Rect{px, y + 5, min(pw - 60, measure_text(pstr(loc, .Each), 13.5, .Regular) + 4), 20}
-	draw_text_ellipsized(dl, pstr(loc, .Each), px, tr_, pw - 60, 13.5, th.text, .Regular)
-	tip(tr_, pstr(loc, .Tip_Each), "", 9300, !live)
-	v.each_r = Rect{px + pw - 34, y + 5, 34, 20}
-	draw_settings_switch(dl, v.each_r, v.tailnet, hot(v.each_r, mx, my, live), th)
+	fb_lbl := pstr(loc, .Fallback)
+	fb_r := Rect{px, y + 5, min(pw - 60, measure_text(fb_lbl, 13.5, .Regular) + 4), 20}
+	draw_text_ellipsized(dl, fb_lbl, px, fb_r, pw - 60, 13.5, th.text, .Regular)
+	tip(fb_r, pstr(loc, .Tip_Fallback), "", 9302, !live)
+	v.fallback_r = Rect{px + pw - 34, y + 5, 34, 20}
+	draw_settings_switch(dl, v.fallback_r, v.transport == .Tailscale, hot(v.fallback_r, mx, my, live), th)
 	y += 44
 
-	if v.tailnet {
+	if v.transport == .Tailscale {
+		tr_ := Rect{px, y + 5, min(pw - 60, measure_text(pstr(loc, .Each), 13.5, .Regular) + 4), 20}
+		draw_text_ellipsized(dl, pstr(loc, .Each), px, tr_, pw - 60, 13.5, th.text, .Regular)
+		tip(tr_, pstr(loc, .Tip_Each), "", 9300, !live)
+		v.each_r = Rect{px + pw - 34, y + 5, 34, 20}
+		draw_settings_switch(dl, v.each_r, v.tailnet, hot(v.each_r, mx, my, live), th)
+		y += 44
+	}
+
+	if v.transport == .Tailscale && v.tailnet {
 		if len(v.devices) == 0 do return
 		draw_text_ellipsized(dl, pstr(loc, .Paired), px, Rect{px, y, pw, 18}, pw, 12, th.text_muted, .Regular)
 		y += 26
@@ -444,6 +491,10 @@ phone_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		v.show_app = !v.show_app
 		v.copied_at = {}
 		if v.app_qr.side == 0 do phone_qr_make(&v.app_qr, PHONE_APP_URL)
+	case rect_contains(v.fallback_r, x, y) && v.fallback_r.w > 0:
+		v.transport = v.transport == .Tailscale ? .Tailcat : .Tailscale
+		v.state = .Starting
+		_ = daemon_client_write_line(&app.client, v.transport == .Tailscale ? `{"op":"phone_set","transport":"tailscale"}` : `{"op":"phone_set","transport":"tailcat"}`)
 	case rect_contains(v.each_r, x, y) && v.each_r.w > 0:
 		v.tailnet = !v.tailnet
 		_ = daemon_client_write_line(&app.client, v.tailnet ? `{"op":"phone_set","tailnet":true}` : `{"op":"phone_set","tailnet":false}`)
