@@ -14,6 +14,9 @@ import "core:strings"
 // - Codex: each account keeps its auth.json in a private slot; the active one is swapped into
 //   ~/.codex/auth.json (Codex reads it once per launch). Switching away first saves the live file
 //   back to its own slot when it still belongs to that account (Codex refreshes tokens in place).
+// - Gemini (agy): the same slot per login for antigravity-oauth-token, swapping the live file.
+// - Grok: the same slot per login for auth.json (GROK_HOME during `grok login`), swapping
+//   ~/.grok/auth.json so Grok chats and terminals use the chosen OAuth login.
 // Odin starts a fresh CLI process per chat turn, so switching the active account moves every open
 // session on its next turn; paused sessions of that agent continue at once.
 //
@@ -21,13 +24,64 @@ import "core:strings"
 // (logins/<agent>/<id>, 0700). Credentials are never read into responses, logs or argv. Tests set
 // `Accounts_Store.home` to a scratch HOME.
 
+// Every agent whose logins Diri can keep and switch. Claude Code, Codex and Gemini grow a native
+// provider here; Grok is an ACP agent in Diri's chat catalog, but its CLI's OAuth login is the
+// same auth.json-per-home shape, so Accounts can keep several Grok logins too.
+Account_Provider :: enum {
+	Claude,
+	Codex,
+	Gemini,
+	Grok,
+}
+
+account_provider_name :: proc(p: Account_Provider) -> string {
+	switch p {
+	case .Claude: return "claude"
+	case .Codex:  return "codex"
+	case .Gemini: return "gemini"
+	case .Grok:   return "grok"
+	}
+	return "claude"
+}
+
+account_provider_from :: proc(s: string) -> (Account_Provider, bool) {
+	switch s {
+	case "claude": return .Claude, true
+	case "codex":  return .Codex, true
+	case "gemini": return .Gemini, true
+	case "grok":   return .Grok, true
+	}
+	return .Claude, false
+}
+
+// The login group an Agent_Provider's turns use; ACP agents other than Grok have no Diri logins.
+account_provider_from_agent :: proc(p: Agent_Provider) -> (Account_Provider, bool) {
+	#partial switch p {
+	case .Claude: return .Claude, true
+	case .Codex:  return .Codex, true
+	case .Gemini: return .Gemini, true
+	}
+	return .Claude, false
+}
+
+// Native provider for a login group, for host assignment and remote credential sync. ACP agents
+// (including Grok) are not part of the remote sync path.
+account_provider_to_agent :: proc(p: Account_Provider) -> (Agent_Provider, bool) {
+	#partial switch p {
+	case .Claude: return .Claude, true
+	case .Codex:  return .Codex, true
+	case .Gemini: return .Gemini, true
+	}
+	return .Acp, false
+}
+
 Account :: struct {
 	id:            string,
-	provider:      Agent_Provider,
+	provider:      Account_Provider,
 	name:          string, // the login's email when known
 	builtin:       bool,   // Claude: the login Claude uses with no store of its own
 	limited_until: i64,    // unix; the account hit a limit that resets then
-	ident:         string, // Codex: the account id the slot's auth.json names (not secret)
+	ident:         string, // Codex: the account id the slot's auth.json names; Grok: user id/email (not secret)
 	has_login:     bool,
 	store:         string, // a login store this account reads in place (Diri 1.0's slot); "" = its own slot
 	diri1_id:      string, // the Diri 1.0 profile it came from (diri1_accounts.odin)
@@ -38,14 +92,14 @@ HOST_ACCOUNT_OWN :: "host"
 
 Host_Account_Assign :: struct {
 	host:     string,
-	provider: Agent_Provider,
+	provider: Account_Provider,
 	account:  string, // account id, or HOST_ACCOUNT_OWN = use the host's own login
 }
 
 Accounts_Store :: struct {
 	dir:          string, // where accounts.json and logins/ live
 	accounts:     [dynamic]Account,
-	active:       [Agent_Provider]string,
+	active:       [Account_Provider]string,
 	host_assigns: [dynamic]Host_Account_Assign,
 	rotate:       bool,
 	loaded:       bool,
@@ -69,7 +123,7 @@ accounts_find :: proc(s: ^Accounts_Store, id: string) -> ^Account {
 	return nil
 }
 
-accounts_count :: proc(s: ^Accounts_Store, p: Agent_Provider) -> int {
+accounts_count :: proc(s: ^Accounts_Store, p: Account_Provider) -> int {
 	n := 0
 	for &a in s.accounts do if a.provider == p do n += 1
 	return n
@@ -82,7 +136,7 @@ accounts_slot_dir :: proc(s: ^Accounts_Store, a: ^Account, allocator := context.
 
 // Where Odin itself writes this account's login.
 accounts_own_slot_dir :: proc(s: ^Accounts_Store, a: ^Account, allocator := context.temp_allocator) -> string {
-	return fmt.aprintf("%s/logins/%s/%s", s.dir, provider_name(a.provider), a.id, allocator = allocator)
+	return fmt.aprintf("%s/logins/%s/%s", s.dir, account_provider_name(a.provider), a.id, allocator = allocator)
 }
 
 @(private = "file")
@@ -201,6 +255,43 @@ accounts_gemini_slot_token :: proc(s: ^Accounts_Store, a: ^Account) -> ([]u8, bo
 	return nil, false
 }
 
+// Grok auth.json: `{scope: {key, auth_mode, user_id, email, ...}}` (or one credential in an
+// older file). Only the email and user id are returned, never the token in `key`.
+accounts_grok_identity :: proc(data: []u8) -> (email, ident: string, ok: bool) {
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := val.(json.Object)
+	if !is_o do return
+	if len(json_obj_str(root, "key", "")) > 0 {
+		return json_obj_str(root, "email", ""), json_obj_str(root, "user_id", ""), true
+	}
+	for _, v in root {
+		o, is_oo := v.(json.Object)
+		if !is_oo do continue
+		if len(json_obj_str(o, "key", "")) == 0 do continue
+		ok = true
+		if em := json_obj_str(o, "email", ""); len(em) > 0 do email = em
+		if id := json_obj_str(o, "user_id", ""); len(id) > 0 do ident = id
+		if len(email) > 0 do break
+	}
+	if len(ident) == 0 do ident = email
+	return
+}
+
+// Reads a Grok account slot's auth.json, promoting one written under the slot's HOME.
+accounts_grok_slot_auth :: proc(s: ^Accounts_Store, a: ^Account) -> ([]u8, bool) {
+	dir := accounts_slot_dir(s, a)
+	if data, ok := acc_read_regular(fmt.tprintf("%s/auth.json", dir)); ok do return data, true
+	nested := fmt.tprintf("%s/.grok/auth.json", dir)
+	if data, ok := acc_read_regular(nested); ok {
+		own := accounts_own_slot_dir(s, a)
+		acc_mkdirs(own)
+		_ = acc_write_private(fmt.tprintf("%s/auth.json", own), data)
+		return data, true
+	}
+	return nil, false
+}
+
 // Re-reads which accounts have a login and whose it is. Cheap: a few small files.
 accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 	home := accounts_home(s)
@@ -237,6 +328,19 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 					changed = true
 				}
 			}
+		case .Grok:
+			if data, ok := accounts_grok_slot_auth(s, &a); ok {
+				em, id, gok := accounts_grok_identity(data)
+				if gok {
+					has = true
+					email = em
+					if len(id) > 0 && id != a.ident {
+						delete(a.ident)
+						a.ident = strings.clone(id)
+						changed = true
+					}
+				}
+			}
 		}
 		if has != a.has_login {a.has_login = has; changed = true}
 		if len(email) > 0 && email != a.name && !a.named {
@@ -253,11 +357,11 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_clients: bool) {
 	fmt.sbprintf(sb, "{{\"version\":1,\"rotate\":%v,\"active\":{{", s.rotate)
 	first := true
-	for p in Agent_Provider {
+	for p in Account_Provider {
 		if len(s.active[p]) == 0 do continue
 		if !first do strings.write_byte(sb, ',')
 		first = false
-		json_write_str(sb, provider_name(p))
+		json_write_str(sb, account_provider_name(p))
 		strings.write_byte(sb, ':')
 		json_write_str(sb, s.active[p])
 	}
@@ -267,7 +371,7 @@ accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_client
 		strings.write_string(sb, "{\"id\":")
 		json_write_str(sb, a.id)
 		strings.write_string(sb, ",\"agent\":")
-		json_write_str(sb, provider_name(a.provider))
+		json_write_str(sb, account_provider_name(a.provider))
 		strings.write_string(sb, ",\"name\":")
 		json_write_str(sb, a.name)
 		if a.builtin do strings.write_string(sb, ",\"builtin\":true")
@@ -307,7 +411,7 @@ accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_client
 				if ha.host != h || len(ha.account) == 0 do continue
 				if !pf do strings.write_byte(sb, ',')
 				pf = false
-				json_write_str(sb, provider_name(ha.provider))
+				json_write_str(sb, account_provider_name(ha.provider))
 				strings.write_byte(sb, ':')
 				json_write_str(sb, ha.account)
 			}
@@ -338,7 +442,7 @@ accounts_clear :: proc(s: ^Accounts_Store) {
 		delete(ha.account)
 	}
 	clear(&s.host_assigns)
-	for p in Agent_Provider {
+	for p in Account_Provider {
 		delete(s.active[p])
 		s.active[p] = ""
 	}
@@ -350,7 +454,7 @@ accounts_parse_obj :: proc(s: ^Accounts_Store, root: json.Object) {
 	s.next_seq = json_obj_int(root, "seq", 0)
 	if av, ok := root["active"]; ok {
 		if ao, is_o := av.(json.Object); is_o {
-			for p in Agent_Provider do s.active[p] = strings.clone(json_obj_str(ao, provider_name(p), ""))
+			for p in Account_Provider do s.active[p] = strings.clone(json_obj_str(ao, account_provider_name(p), ""))
 		}
 	}
 	if lv, ok := root["accounts"]; ok {
@@ -428,10 +532,10 @@ accounts_save :: proc(s: ^Accounts_Store) -> bool {
 // ── Adding, switching, rotating ──────────────────────────────────────────────
 
 @(private = "file")
-acc_new :: proc(s: ^Accounts_Store, p: Agent_Provider, name: string, builtin := false) -> ^Account {
+acc_new :: proc(s: ^Accounts_Store, p: Account_Provider, name: string, builtin := false) -> ^Account {
 	s.next_seq += 1
 	append(&s.accounts, Account{
-		id       = builtin ? fmt.aprintf("%s-default", provider_name(p)) : fmt.aprintf("%s-%d", provider_name(p), s.next_seq),
+		id       = builtin ? fmt.aprintf("%s-default", account_provider_name(p)) : fmt.aprintf("%s-%d", account_provider_name(p), s.next_seq),
 		provider = p,
 		name     = strings.clone(name),
 		builtin  = builtin,
@@ -439,7 +543,7 @@ acc_new :: proc(s: ^Accounts_Store, p: Agent_Provider, name: string, builtin := 
 	return &s.accounts[len(s.accounts) - 1]
 }
 
-accounts_new_entry :: proc(s: ^Accounts_Store, p: Agent_Provider, name: string, builtin := false) -> ^Account {
+accounts_new_entry :: proc(s: ^Accounts_Store, p: Account_Provider, name: string, builtin := false) -> ^Account {
 	return acc_new(s, p, name, builtin)
 }
 
@@ -462,13 +566,14 @@ SIGNIN_SHELL :: Signin_Shell.PowerShell when ODIN_OS == .Windows else Signin_She
 
 // The line typed into the sign-in tab's shell: the agent's own login, pointed at `dir`. PowerShell has
 // no `env`, so there the variables are set around the login and put back, even after Ctrl+C.
-accounts_signin_text :: proc(p: Agent_Provider, dir: string, shell := SIGNIN_SHELL) -> string {
+accounts_signin_text :: proc(p: Account_Provider, dir: string, shell := SIGNIN_SHELL) -> string {
 	vars: [2]string
 	login: string
 	#partial switch p {
 	case .Claude: vars, login = {"CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CONFIG_DIR"}, "claude auth login"
 	case .Codex:  vars, login = {"CODEX_HOME", ""}, "codex login"
 	case .Gemini: vars, login = {"HOME", shell == .PowerShell ? "USERPROFILE" : ""}, "agy login" // agy is a Go program: on Windows its home is USERPROFILE
+	case .Grok:   vars, login = {"GROK_HOME", ""}, "grok login"
 	case: return ""
 	}
 	if shell == .PowerShell {
@@ -494,8 +599,7 @@ accounts_signin_text :: proc(p: Agent_Provider, dir: string, shell := SIGNIN_SHE
 
 // A new account waiting for its sign-in. The first one also records the login in use now, so
 // there are two to choose from. Returns the account and the command its sign-in tab runs.
-accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd: string, ok: bool) {
-	if p == .Acp do return
+accounts_add :: proc(s: ^Accounts_Store, p: Account_Provider) -> (id: string, cmd: string, ok: bool) {
 	home := accounts_home(s)
 	if accounts_count(s, p) == 0 {
 		#partial switch p {
@@ -522,6 +626,16 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 					replace_str(&s.active[.Gemini], cur.id)
 				}
 			}
+		case .Grok:
+			// Keep the login grok uses now in a slot of its own.
+			if data, rok := acc_read_regular(fmt.tprintf("%s/.grok/auth.json", home)); rok {
+				cur := acc_new(s, .Grok, "Grok account")
+				dir := accounts_slot_dir(s, cur)
+				acc_mkdirs(dir)
+				if acc_write_private(fmt.tprintf("%s/auth.json", dir), data) {
+					replace_str(&s.active[.Grok], cur.id)
+				}
+			}
 		}
 	}
 	n := accounts_count(s, p) + 1
@@ -530,6 +644,7 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 	case .Claude: label = fmt.tprintf("Claude account %d", n)
 	case .Codex:  label = fmt.tprintf("Codex account %d", n)
 	case .Gemini: label = fmt.tprintf("Gemini account %d", n)
+	case .Grok:   label = fmt.tprintf("Grok account %d", n)
 	}
 	a := acc_new(s, p, label)
 	dir := accounts_slot_dir(s, a)
@@ -539,13 +654,8 @@ accounts_add :: proc(s: ^Accounts_Store, p: Agent_Provider) -> (id: string, cmd:
 	return a.id, accounts_signin_text(p, dir), true
 }
 
-acc_provider_from :: proc(s: string) -> (Agent_Provider, bool) {
-	switch s {
-	case "claude": return .Claude, true
-	case "codex":  return .Codex, true
-	case "gemini": return .Gemini, true
-	}
-	return .Claude, false
+acc_provider_from :: proc(s: string) -> (Account_Provider, bool) {
+	return account_provider_from(s)
 }
 
 replace_str :: proc(dst: ^string, v: string) {
@@ -625,6 +735,27 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 			_ = acc_write_private(fmt.tprintf("%s/previous-token", bdir), cur_data)
 		}
 		if !acc_write_private(live, src) do return false
+	} else if p == .Grok {
+		home := accounts_home(s)
+		live := fmt.tprintf("%s/.grok/auth.json", home)
+		cur_data, have_cur := acc_read_regular(live)
+		if from := accounts_find(s, s.active[.Grok]); from != nil && from.id != to.id && have_cur {
+			_, id, gok := accounts_grok_identity(cur_data)
+			if gok && (len(from.ident) == 0 || id == from.ident) {
+				dir := accounts_own_slot_dir(s, from)
+				acc_mkdirs(dir)
+				_ = acc_write_private(fmt.tprintf("%s/auth.json", dir), cur_data)
+			}
+		}
+		src, ok := accounts_grok_slot_auth(s, to)
+		if !ok do return false
+		acc_mkdirs(fmt.tprintf("%s/.grok", home))
+		if have_cur {
+			bdir := fmt.tprintf("%s/logins/grok", s.dir)
+			acc_mkdirs(bdir)
+			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
+		}
+		if !acc_write_private(live, src) do return false
 	}
 	replace_str(&s.active[p], to.id)
 	_ = accounts_save(s)
@@ -635,20 +766,23 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 
 // Assigned account for (host, p): "" = follow this Mac, HOST_ACCOUNT_OWN = host's own login, else account id.
 accounts_host_get :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider) -> string {
+	lp, ok := account_provider_from_agent(p)
+	if !ok do return ""
 	for &ha in s.host_assigns {
-		if ha.host == host && ha.provider == p do return ha.account
+		if ha.host == host && ha.provider == lp do return ha.account
 	}
 	return ""
 }
 
 accounts_host_set :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider, id: string) -> bool {
-	if len(host) == 0 || !remote_valid_target(host) || p == .Acp do return false
+	lp, pok := account_provider_from_agent(p)
+	if !pok || len(host) == 0 || !remote_valid_target(host) do return false
 	if len(id) > 0 && id != HOST_ACCOUNT_OWN {
 		a := accounts_find(s, id)
-		if a == nil || a.provider != p do return false
+		if a == nil || a.provider != lp do return false
 	}
 	for &ha, i in s.host_assigns {
-		if ha.host == host && ha.provider == p {
+		if ha.host == host && ha.provider == lp {
 			if len(id) == 0 {
 				delete(ha.host)
 				delete(ha.account)
@@ -663,7 +797,7 @@ accounts_host_set :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider, i
 	if len(id) == 0 do return true
 	append(&s.host_assigns, Host_Account_Assign{
 		host     = strings.clone(host),
-		provider = p,
+		provider = lp,
 		account  = strings.clone(id),
 	})
 	_ = accounts_save(s)
@@ -697,12 +831,14 @@ accounts_hosts_for_account :: proc(s: ^Accounts_Store, id: string, allocator := 
 
 // The next account of `p` after `after` (in list order, wrapping) that has a login and no limit.
 accounts_next_free :: proc(s: ^Accounts_Store, p: Agent_Provider, after: string, now: i64) -> ^Account {
+	lp, pok := account_provider_from_agent(p)
+	if !pok do return nil
 	n := len(s.accounts)
 	start := 0
 	for &a, i in s.accounts do if a.id == after do start = i + 1
 	for k in 0 ..< n {
 		a := &s.accounts[(start + k) % n]
-		if a.provider != p || a.id == after || !a.has_login do continue
+		if a.provider != lp || a.id == after || !a.has_login do continue
 		if a.limited_until > now do continue
 		return a
 	}
@@ -712,9 +848,11 @@ accounts_next_free :: proc(s: ^Accounts_Store, p: Agent_Provider, after: string,
 // Which account a new turn of `p` uses; for Claude, points the CLI at that account's store.
 // Returns the account id ("" = the agent's own login, no accounts set up).
 accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynamic]cstring) -> string {
-	a := accounts_find(s, s.active[p])
+	lp, pok := account_provider_from_agent(p)
+	if !pok do return ""
+	a := accounts_find(s, s.active[lp])
 	if a == nil do return ""
-	if p == .Claude && !a.builtin {
+	if a.provider == .Claude && !a.builtin {
 		env := fmt.tprintf("CLAUDE_SECURESTORAGE_CONFIG_DIR=%s", accounts_slot_dir(s, a))
 		inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring(env, context.temp_allocator))
 	}
@@ -724,14 +862,15 @@ accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynam
 // A turn on `account` hit its limit (reset 0 = unknown). Records it, and with rotation on picks the
 // account the session continues on. Returns that account's name.
 accounts_on_limit :: proc(s: ^Accounts_Store, p: Agent_Provider, account: string, reset, now: i64) -> (name: string, ok: bool) {
-	if !s.loaded || p == .Acp || len(account) == 0 do return
+	lp, pok := account_provider_from_agent(p)
+	if !s.loaded || !pok || len(account) == 0 do return
 	a := accounts_find(s, account)
-	if a == nil do return
+	if a == nil || a.provider != lp do return
 	a.limited_until = reset > now ? reset : now + LIMIT_UNKNOWN_RETRY
 	defer _ = accounts_save(s)
 	if !s.rotate do return
 	// Another session already moved this agent to a free account: follow it.
-	if cur := accounts_find(s, s.active[p]); cur != nil && cur.id != account && cur.has_login && cur.limited_until <= now {
+	if cur := accounts_find(s, s.active[lp]); cur != nil && cur.id != account && cur.has_login && cur.limited_until <= now {
 		return cur.name, true
 	}
 	next := accounts_next_free(s, p, account, now)
@@ -788,7 +927,9 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 	case "accounts_use":
 		_ = accounts_refresh(s)
 		if a := accounts_find(s, json_obj_str(obj, "id", "")); a != nil && accounts_activate(s, a) {
-			if a.limited_until <= diri_now_unix() do limit_daemon_resume_provider(d, a.provider)
+			if a.limited_until <= diri_now_unix() {
+				if ap, aok := account_provider_to_agent(a.provider); aok do limit_daemon_resume_provider(d, ap)
+			}
 		}
 		accounts_daemon_broadcast(d)
 		return true
@@ -828,8 +969,9 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 	case "accounts_host_set":
 		host := strings.trim_space(json_obj_str(obj, "host", ""))
 		p, pok := acc_provider_from(json_obj_str(obj, "agent", ""))
+		ap, aok := account_provider_to_agent(p)
 		id := strings.trim_space(json_obj_str(obj, "id", ""))
-		if pok && accounts_host_set(s, host, p, id) {
+		if pok && aok && accounts_host_set(s, host, ap, id) {
 			accounts_daemon_broadcast(d)
 		}
 		return true
@@ -865,14 +1007,17 @@ accounts_client_apply :: proc(obj: json.Object) -> bool {
 }
 
 accounts_view_active :: proc(p: Agent_Provider) -> string {
-	return g_accounts_view.store.active[p]
+	lp, ok := account_provider_from_agent(p)
+	if !ok do return ""
+	return g_accounts_view.store.active[lp]
 }
 
 // The account a paused session of `p` could switch to now, if any.
 accounts_view_next_free :: proc(p: Agent_Provider) -> ^Account {
 	s := &g_accounts_view.store
-	if accounts_count(s, p) < 2 do return nil
-	return accounts_next_free(s, p, s.active[p], diri_now_unix())
+	lp, ok := account_provider_from_agent(p)
+	if !ok || accounts_count(s, lp) < 2 do return nil
+	return accounts_next_free(s, p, s.active[lp], diri_now_unix())
 }
 
 @(private = "file")
@@ -888,8 +1033,8 @@ accounts_client_use :: proc(c: ^Daemon_Client, id: string) {
 	acc_send(c, strings.to_string(sb))
 }
 
-accounts_client_add :: proc(c: ^Daemon_Client, p: Agent_Provider) {
-	acc_send(c, fmt.tprintf("{{\"op\":\"accounts_add\",\"agent\":\"%s\"}}", provider_name(p)))
+accounts_client_add :: proc(c: ^Daemon_Client, p: Account_Provider) {
+	acc_send(c, fmt.tprintf("{{\"op\":\"accounts_add\",\"agent\":\"%s\"}}", account_provider_name(p)))
 }
 
 accounts_client_remove :: proc(c: ^Daemon_Client, id: string) {

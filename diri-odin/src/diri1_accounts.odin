@@ -116,7 +116,7 @@ accounts_import_diri1 :: proc(s: ^Accounts_Store, d1_dir, home: string) -> int {
 		if hv, has := o["host"]; has {
 			if hs, is_s := hv.(json.String); is_s && len(strings.trim_space(string(hs))) > 0 do continue // an SSH host's
 		}
-		p: Agent_Provider
+		p: Account_Provider
 		switch json_obj_str(o, "agent", "") {
 		case "claude-code": p = .Claude
 		case "codex":       p = .Codex

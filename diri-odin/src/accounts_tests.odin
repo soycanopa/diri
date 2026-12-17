@@ -8,6 +8,61 @@ import "core:testing"
 
 // Every test here runs on a scratch HOME and a scratch Diri dir: fake credential stores only.
 
+@(test)
+test_accounts_grok_login_and_switch :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s: Accounts_Store
+	dir := at_store(&s, "grok")
+	defer at_free(&s, dir)
+	live := fmt.tprintf("%s/.grok/auth.json", s.home)
+	at_write(live, `{"https://auth.x.ai::cid":{"key":"fake-key-1","auth_mode":"oidc","user_id":"user-1","email":"one@example.com"}}`)
+
+	id2, cmd, ok := accounts_add(&s, .Grok)
+	testing.expect(t, ok)
+	testing.expect_value(t, accounts_count(&s, .Grok), 2)
+	slot1 := accounts_slot_dir(&s, accounts_find(&s, s.active[.Grok]))
+	slot2 := accounts_slot_dir(&s, accounts_find(&s, id2))
+	testing.expect(t, strings.contains(cmd, fmt.tprintf("env GROK_HOME='%s' grok login", slot2)), cmd)
+	a1 := accounts_find(&s, s.active[.Grok])
+	testing.expect(t, a1 != nil && a1.has_login)
+	testing.expect_value(t, a1.name, "one@example.com")
+	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", slot1)), "fake-key-1"))
+
+	at_write(fmt.tprintf("%s/auth.json", slot2), `{"https://auth.x.ai::cid":{"key":"fake-key-2","auth_mode":"oidc","user_id":"user-2","email":"two@example.com"}}`)
+	testing.expect(t, accounts_refresh(&s))
+	a2 := accounts_find(&s, id2)
+	testing.expect(t, a2 != nil && a2.has_login)
+	testing.expect_value(t, a2.name, "two@example.com")
+
+	// Grok refreshed its live token while account 1 was active: switching saves it back to slot 1.
+	at_write(live, `{"https://auth.x.ai::cid":{"key":"fake-key-1r","auth_mode":"oidc","user_id":"user-1","email":"one@example.com"}}`)
+	testing.expect(t, accounts_activate(&s, a2))
+	testing.expect_value(t, s.active[.Grok], id2)
+	testing.expect(t, strings.contains(at_read(live), "fake-key-2"))
+	testing.expect_value(t, at_mode(live), u32(0o600))
+	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", slot1)), "fake-key-1r"))
+	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/logins/grok/previous-auth.json", s.dir)), "fake-key-1r"))
+
+	// Switching back installs account 1's saved login.
+	testing.expect(t, accounts_activate(&s, accounts_find(&s, a1.id)))
+	testing.expect(t, strings.contains(at_read(live), "fake-key-1r"))
+
+	// A live file belonging to another account is never saved over the slot.
+	at_write(live, `{"https://auth.x.ai::cid":{"key":"fake-key-x","user_id":"user-x","email":"x@else.test"}}`)
+	testing.expect(t, accounts_activate(&s, a2))
+	testing.expect(t, strings.contains(at_read(fmt.tprintf("%s/auth.json", slot1)), "fake-key-1r"))
+
+	// Saved and read back; the client copy carries no secrets or slot paths.
+	n: Accounts_Store
+	n.home = s.home
+	accounts_load(&n, s.dir)
+	defer {accounts_clear(&n); delete(n.accounts); delete(n.dir)}
+	testing.expect_value(t, len(n.accounts), 2)
+	testing.expect_value(t, n.active[.Grok], id2)
+	ev := accounts_build_event(&s)
+	testing.expect(t, !strings.contains(ev, "fake-key") && !strings.contains(ev, slot2), ev)
+}
+
 @(private = "file")
 at_store :: proc(s: ^Accounts_Store, name: string) -> (dir: string) {
 	dir = fmt.tprintf("%s/diri-acc-%s-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), name, os.get_pid(), diri_now_unix())
@@ -160,9 +215,11 @@ test_accounts_signin_text_per_shell :: proc(t: ^testing.T) {
 	ev(t, accounts_signin_text(.Claude, dir, .Posix), `env CLAUDE_SECURESTORAGE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' CLAUDE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' claude auth login`)
 	ev(t, accounts_signin_text(.Codex, "/Users/ana/codex-1", .Posix), "env CODEX_HOME='/Users/ana/codex-1' codex login")
 	ev(t, accounts_signin_text(.Gemini, "/Users/ana/gemini-1", .Posix), "env HOME='/Users/ana/gemini-1' agy login")
+	ev(t, accounts_signin_text(.Grok, "/Users/ana/grok-1", .Posix), "env GROK_HOME='/Users/ana/grok-1' grok login")
 	ev(t, accounts_signin_text(.Claude, dir, .PowerShell), "$was = $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; claude auth login } finally { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR = $was }")
 	ev(t, accounts_signin_text(.Codex, "C:/Users/O\u2019Neil/codex-1", .PowerShell), "$was = $env:CODEX_HOME; try { $env:CODEX_HOME = 'C:/Users/O\u2019\u2019Neil/codex-1'; codex login } finally { $env:CODEX_HOME = $was }")
 	ev(t, accounts_signin_text(.Gemini, "C:/g", .PowerShell), "$was = $env:HOME, $env:USERPROFILE; try { $env:HOME = $env:USERPROFILE = 'C:/g'; agy login } finally { $env:HOME, $env:USERPROFILE = $was }")
+	ev(t, accounts_signin_text(.Grok, "C:/g", .PowerShell), "$was = $env:GROK_HOME; try { $env:GROK_HOME = 'C:/g'; grok login } finally { $env:GROK_HOME = $was }")
 }
 
 // The same line run by this system's shell, the login swapped for a print of the folder it is given.
@@ -170,11 +227,12 @@ test_accounts_signin_text_per_shell :: proc(t: ^testing.T) {
 test_accounts_signin_text_runs :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	dir :: "C:/Users/Ana O'Neil/$HOME `x` 100%/acc-1"
-	logins := [?]struct {p: Agent_Provider, login, var: string}{
+	logins := [?]struct {p: Account_Provider, login, var: string}{
 		{.Claude, "claude auth login", "CLAUDE_SECURESTORAGE_CONFIG_DIR"},
 		{.Claude, "claude auth login", "CLAUDE_CONFIG_DIR"},
 		{.Codex, "codex login", "CODEX_HOME"},
 		{.Gemini, "agy login", "USERPROFILE" when ODIN_OS == .Windows else "HOME"},
+		{.Grok, "grok login", "GROK_HOME"},
 	}
 	for l in logins {
 		show := fmt.tprintf("[Console]::Write($env:%s)" when ODIN_OS == .Windows else `sh -c 'printf %%s "$%s"'`, l.var)

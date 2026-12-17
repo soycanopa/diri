@@ -257,7 +257,8 @@ resolve_gemini_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) ->
 
 // Resolves which local credential (if any) should be provisioned on `host` for `p`.
 remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider) -> Remote_Auth_Payload {
-	if p == .Acp || len(host) == 0 do return Remote_Auth_Payload{mode = .None, provider = p}
+	lp, has_lp := account_provider_from_agent(p)
+	if !has_lp || len(host) == 0 do return Remote_Auth_Payload{mode = .None, provider = p}
 	assigned := s != nil ? accounts_host_get(s, host, p) : ""
 	if assigned == HOST_ACCOUNT_OWN {
 		return Remote_Auth_Payload{mode = .Host_Own, provider = p}
@@ -267,7 +268,7 @@ remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider)
 		if len(assigned) > 0 {
 			acc = accounts_find(s, assigned)
 		} else {
-			acc = accounts_find(s, s.active[p])
+			acc = accounts_find(s, s.active[lp])
 		}
 	}
 	home := s != nil ? accounts_home(s) : os.get_env("HOME", context.temp_allocator)

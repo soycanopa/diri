@@ -17,25 +17,29 @@ Accounts_Page :: struct {
 	id_len:    [ACC_ROWS_MAX]int,
 	use_r:     [ACC_ROWS_MAX]Rect,
 	remove_r:  [ACC_ROWS_MAX]Rect,
-	add_r:     [3]Rect, // Claude, Codex, Gemini
+	add_r:     [4]Rect, // Claude, Codex, Gemini, Grok
 	rotate_r:  Rect,
 	drawn_at:  time.Tick,
 	asked_at:  time.Tick,
 	signin_r:  [ACC_ROWS_MAX]Rect, // "Sign in again" on an account from Diri 1.0 that has no login
+	grok_login_seen: bool, // refresh Grok's model list once its login appears
 }
 
 g_accp: Accounts_Page
 
 Acc_Str :: enum u8 {
 	Title,
+	Add_Account,
 	Rotate,
 	Tip_Rotate,
 	Add_Claude,
 	Add_Codex,
 	Add_Gemini,
+	Add_Grok,
 	Claude,
 	Codex,
 	Gemini,
+	Grok,
 	In_Use,
 	On_Hosts,
 	Limited_Until,
@@ -48,14 +52,17 @@ Acc_Str :: enum u8 {
 ACC_STRINGS := [Locale][Acc_Str]string{
 	.EN = {
 		.Title         = "Accounts",
+		.Add_Account   = "Add account",
 		.Rotate        = "Switch accounts when one runs out",
 		.Tip_Rotate    = "A session that hits its usage limit continues on the next account that has room",
 		.Add_Claude    = "Add Claude Code account",
 		.Add_Codex     = "Add Codex account",
 		.Add_Gemini    = "Add Gemini account",
+		.Add_Grok      = "Add Grok account",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
 		.Gemini        = "Gemini",
+		.Grok          = "Grok",
 		.In_Use        = "In use",
 		.On_Hosts      = "On %s",
 		.Limited_Until = "Limited until %s",
@@ -66,14 +73,17 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 	},
 	.ES = {
 		.Title         = "Cuentas",
+		.Add_Account   = "Añadir cuenta",
 		.Rotate        = "Cambiar de cuenta al agotar una",
 		.Tip_Rotate    = "Una sesión que llega a su límite de uso sigue en la siguiente cuenta con margen",
 		.Add_Claude    = "Añadir cuenta de Claude Code",
 		.Add_Codex     = "Añadir cuenta de Codex",
 		.Add_Gemini    = "Añadir cuenta de Gemini",
+		.Add_Grok      = "Añadir cuenta de Grok",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
 		.Gemini        = "Gemini",
+		.Grok          = "Grok",
 		.In_Use        = "En uso",
 		.On_Hosts      = "En %s",
 		.Limited_Until = "Limitada hasta las %s",
@@ -84,14 +94,17 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 	},
 	.ZH = {
 		.Title         = "账户",
+		.Add_Account   = "添加账户",
 		.Rotate        = "用完时切换账户",
 		.Tip_Rotate    = "达到用量上限的会话会在下一个有余量的账户上继续",
 		.Add_Claude    = "添加 Claude Code 账户",
 		.Add_Codex     = "添加 Codex 账户",
 		.Add_Gemini    = "添加 Gemini 账户",
+		.Add_Grok      = "添加 Grok 账户",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
 		.Gemini        = "Gemini",
+		.Grok          = "Grok",
 		.In_Use        = "使用中",
 		.On_Hosts      = "用于 %s",
 		.Limited_Until = "受限至 %s",
@@ -106,9 +119,20 @@ atr :: proc(loc: Locale, id: Acc_Str) -> string {
 	return ACC_STRINGS[loc][id]
 }
 
+// Brand icon for an account provider (draw_agent_logo id).
+account_provider_logo :: proc(p: Account_Provider) -> i32 {
+	switch p {
+	case .Claude: return 0
+	case .Codex:  return 1
+	case .Gemini: return 3
+	case .Grok:   return 15
+	}
+	return -1
+}
+
 // Live plan windows of the login in use, from the limits the app already reads (limits.odin).
 @(private = "file")
-acc_live_windows :: proc(p: Agent_Provider, now: i64) -> string {
+acc_live_windows :: proc(p: Account_Provider, now: i64) -> string {
 	pl: ^Provider_Limits
 	#partial switch p {
 	case .Claude: pl = &g_limits.claude
@@ -142,6 +166,43 @@ accounts_row_status :: proc(loc: Locale, s: ^Accounts_Store, a: ^Account, active
 	return strings.join(parts[:], " · ", context.temp_allocator)
 }
 
+// Empty Accounts: four centered provider cards, each with its brand icon, to add the first login.
+@(private = "file")
+acc_draw_cards :: proc(dl: ^Draw_List, loc: Locale, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool) {
+	provs := [4]Account_Provider{.Claude, .Codex, .Gemini, .Grok}
+	names := [4]Acc_Str{.Claude, .Codex, .Gemini, .Grok}
+	CARD_H :: f32(128.0)
+	GAP :: f32(14.0)
+	pw := max(260.0, pane_r.w - 56.0)
+	cols := 4
+	card_w := min(150.0, (pw - GAP * 3.0) / 4.0)
+	if card_w < 104.0 {
+		cols = 2
+		card_w = min(220.0, (pw - GAP) / 2.0)
+	}
+	rows := 4 / cols
+	total_w := f32(cols) * card_w + f32(cols - 1) * GAP
+	total_h := f32(rows) * CARD_H + f32(rows - 1) * GAP
+	start_x := pane_r.x + (pane_r.w - total_w) * 0.5
+	area_top := pane_r.y + 62.0
+	area_h := max(CARD_H, pane_r.h - 62.0 - 28.0)
+	start_y := area_top + max(0.0, (area_h - total_h) * 0.5)
+
+	for k in 0 ..< 4 {
+		col := k % cols
+		row := k / cols
+		cr := Rect{start_x + f32(col) * (card_w + GAP), start_y + f32(row) * (CARD_H + GAP), card_w, CARD_H}
+		g_accp.add_r[k] = cr
+		hov := is_top && rect_contains(cr, mx, my)
+		draw_rect(dl, cr, hov ? th.active_fill : th.hover_fill, 12.0, hov ? th.border_strong : th.border, 1.0)
+		if logo := account_provider_logo(provs[k]); logo >= 0 {
+			draw_agent_logo(dl, logo, cr.x + cr.w * 0.5, cr.y + 42.0, 28.0, agent_logo_tint(logo, th))
+		}
+		draw_text_center(dl, atr(loc, names[k]), Rect{cr.x + 8.0, cr.y + 68.0, cr.w - 16.0, 22.0}, 13.5, hov ? th.text : th.text_secondary, .Medium)
+		draw_text_center(dl, atr(loc, .Add_Account), Rect{cr.x + 8.0, cr.y + 91.0, cr.w - 16.0, 18.0}, 11.5, th.text_muted, .Regular)
+	}
+}
+
 accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool) -> (anim: bool) {
 	loc := app.locale
 	s := &g_accounts_view.store
@@ -150,10 +211,24 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	now := diri_now_unix()
 	accounts_page_refresh(app)
 	if len(g_accounts_view.pending_signin) > 0 do accounts_open_signin(app)
+	grok_ready := false
+	for &a in s.accounts do if a.provider == .Grok && a.has_login do grok_ready = true
+	if grok_ready && !g_accp.grok_login_seen && acp_models_needs_refresh("grok-build") {
+		models_refresh_maybe(force = true) // Grok lists its models only while signed in
+	}
+	g_accp.grok_login_seen = grok_ready
+
+	g_accp.add_r = {}
+	g_accp.count = 0
+	if len(s.accounts) == 0 {
+		g_accp.rotate_r = {}
+		acc_draw_cards(dl, loc, pane_r, th, mx, my, is_top)
+		return
+	}
 
 	y := pane_r.y + 62
 	g_accp.rotate_r = {}
-	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Gemini) >= 2 {
+	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Gemini) >= 2 || accounts_count(s, .Grok) >= 2 {
 		rt := atr(loc, .Rotate)
 		t_r := Rect{px, y + 5, min(pw - 60, measure_text(rt, 13.5, .Regular) + 4), 20}
 		draw_text_ellipsized(dl, rt, px, t_r, pw - 60, 13.5, th.text, .Regular)
@@ -167,11 +242,12 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	g_accp.count = 0
-	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+	for p in ([4]Account_Provider{.Claude, .Codex, .Gemini, .Grok}) {
 		if accounts_count(s, p) == 0 do continue
 		p_lbl: Acc_Str = .Claude
 		if p == .Codex do p_lbl = .Codex
 		else if p == .Gemini do p_lbl = .Gemini
+		else if p == .Grok do p_lbl = .Grok
 		draw_text_ellipsized(dl, atr(loc, p_lbl), px, Rect{px, y, pw, 20}, pw, 12.0, th.text_muted, .Regular)
 		y += 24
 		for &a in s.accounts {
@@ -185,8 +261,11 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			rr := Rect{px, y, pw, row_h}
 			hov := is_top && rect_contains(rr, mx, my)
 			if hov do draw_rect(dl, rr, th.hover_fill, 10.0)
-			name_r := Rect{rr.x + 34, rr.y + 8, rr.w - 34 - 150, 20}
-			if active do draw_ui_icon(dl, .Check, rr.x + 16, name_r.y + 10, 12.5, th.text)
+			name_r := Rect{rr.x + 52, rr.y + 8, rr.w - 52 - 150, 20}
+			if logo := account_provider_logo(a.provider); logo >= 0 {
+				draw_agent_logo(dl, logo, rr.x + 22, name_r.y + 10, 14.0, a.has_login ? agent_logo_tint(logo, th) : th.text_muted)
+			}
+			if active do draw_ui_icon(dl, .Check, rr.x + 40, name_r.y + 10, 12.0, th.text)
 			draw_text_ellipsized(dl, a.name, name_r.x, name_r, name_r.w, 13.0, th.text, .Regular)
 			if len(status) > 0 {
 				col := a.limited_until > now || !a.has_login ? th.text_secondary : th.text_muted
@@ -226,20 +305,51 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 		y += 14
 	}
 
-	// One add button per agent, wrapping cleanly if the pane is narrow.
-	add_ids := [3]Acc_Str{.Add_Claude, .Add_Codex, .Add_Gemini}
-	bx := px
-	for k in 0 ..< 3 {
-		lbl := atr(loc, add_ids[k])
-		bw := measure_text(lbl, 12.5, .Regular) + 28
-		if bx > px && bx + bw > px + pw {
-			bx = px
-			y += 38
+	// One add button per agent, with its brand icon, centered and wrapping cleanly when narrow.
+	add_ids := [4]Acc_Str{.Add_Claude, .Add_Codex, .Add_Gemini, .Add_Grok}
+	add_provs := [4]Account_Provider{.Claude, .Codex, .Gemini, .Grok}
+	ADD_PAD :: f32(10.0)
+	ADD_LOGO :: f32(14.0)
+	ADD_GAP :: f32(6.0)
+	ADD_SPACE :: f32(8.0)
+	add_w: [4]f32
+	for k in 0 ..< 4 {
+		add_w[k] = ADD_PAD + ADD_LOGO + ADD_GAP + measure_text(atr(loc, add_ids[k]), 12.5, .Regular) + ADD_PAD
+	}
+	row_items: [4][4]int
+	row_n: [4]int
+	row := 0
+	cur_w: f32 = 0
+	for k in 0 ..< 4 {
+		w := add_w[k]
+		if row_n[row] > 0 && cur_w + ADD_SPACE + w > pw {
+			row += 1
+			cur_w = 0
 		}
-		br := Rect{bx, y, bw, 30}
-		draw_ff_button(dl, br, lbl, .Outline, th, .Compact, is_top && rect_contains(br, mx, my), false, false)
-		g_accp.add_r[k] = br
-		bx += br.w + 8
+		row_items[row][row_n[row]] = k
+		row_n[row] += 1
+		cur_w += (row_n[row] > 1 ? ADD_SPACE : 0) + w
+	}
+	for r in 0 ..< row + 1 {
+		n := row_n[r]
+		total_w: f32 = 0
+		for j in 0 ..< n do total_w += add_w[row_items[r][j]] + (j > 0 ? ADD_SPACE : 0)
+		bx := px + max(0.0, (pw - total_w) * 0.5)
+		for j in 0 ..< n {
+			k := row_items[r][j]
+			br := Rect{bx, y, add_w[k], 30}
+			g_accp.add_r[k] = br
+			hov := is_top && rect_contains(br, mx, my)
+			draw_rect(dl, br, hov ? th.hover_fill : Color{0, 0, 0, 0}, 15.0, hov ? th.border_strong : th.border, 1.0)
+			if logo := account_provider_logo(add_provs[k]); logo >= 0 {
+				draw_agent_logo(dl, logo, br.x + ADD_PAD + ADD_LOGO * 0.5, br.y + 15.0, 13.0, agent_logo_tint(logo, th))
+			}
+			tx := br.x + ADD_PAD + ADD_LOGO + ADD_GAP
+			tw := max(0.0, br.w - (tx - br.x) - ADD_PAD)
+			draw_text_ellipsized(dl, atr(loc, add_ids[k]), tx, Rect{tx, br.y, tw, 30.0}, tw, 12.5, th.text, .Regular)
+			bx += br.w + ADD_SPACE
+		}
+		y += 38
 	}
 	return
 }
@@ -278,8 +388,8 @@ accounts_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		accounts_client_rotate(&app.client, s.rotate)
 		return true
 	}
-	add_provs := [3]Agent_Provider{.Claude, .Codex, .Gemini}
-	for k in 0 ..< 3 {
+	add_provs := [4]Account_Provider{.Claude, .Codex, .Gemini, .Grok}
+	for k in 0 ..< 4 {
 		if rect_contains(g_accp.add_r[k], x, y) {
 			accounts_client_add(&app.client, add_provs[k])
 			return true

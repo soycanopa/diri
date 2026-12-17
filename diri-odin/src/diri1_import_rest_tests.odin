@@ -329,7 +329,7 @@ test_diri1_accounts_png :: proc(t: ^testing.T) {
 	defer g_accounts_view = saved
 	g_accounts_view = {}
 	s := &g_accounts_view.store
-	add :: proc(s: ^Accounts_Store, id: string, p: Agent_Provider, name, d1: string, login: bool, builtin := false) {
+	add :: proc(s: ^Accounts_Store, id: string, p: Account_Provider, name, d1: string, login: bool, builtin := false) {
 		append(&s.accounts, Account{id = id, provider = p, name = name, diri1_id = d1, has_login = login, builtin = builtin, named = true})
 	}
 	add(s, "claude-1", .Claude, "Personal", "claude-base", true, true)

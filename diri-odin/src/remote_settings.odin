@@ -229,10 +229,11 @@ remote_settings_draw_acc_menu :: proc(dl: ^Draw_List, app: ^App_State, pane_r: R
 	w: f32 = 244
 	total_h := PAD * 2
 	for p, pi in provs {
+		ap, _ := account_provider_from_agent(p)
 		if pi > 0 do total_h += SEP_H
 		total_h += SEC_H + ITEM_H * 2 // Same as this Mac + Host's own login
 		for &a in s.accounts {
-			if a.provider != p || !a.has_login do continue
+			if a.provider != ap || !a.has_login do continue
 			total_h += ITEM_H
 			w = max(w, min(320.0, measure_text(a.name, 12.5, .Regular) + 56))
 		}
@@ -270,8 +271,9 @@ remote_settings_draw_acc_menu :: proc(dl: ^Draw_List, app: ^App_State, pane_r: R
 		// 1. Same as this Mac (default)
 		remote_acc_menu_row(dl, x, w, &iy, ITEM_H, p, "", rtr(loc, .Acc_Same_Mac), len(cur) == 0, th, mx, my, is_top)
 		// 2. Each signed-in account for this provider
+		ap, _ := account_provider_from_agent(p)
 		for &a in s.accounts {
-			if a.provider != p || !a.has_login do continue
+			if a.provider != ap || !a.has_login do continue
 			remote_acc_menu_row(dl, x, w, &iy, ITEM_H, p, a.id, a.name, cur == a.id, th, mx, my, is_top)
 		}
 		// 3. Host's own login
