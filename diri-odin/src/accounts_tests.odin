@@ -214,11 +214,11 @@ test_accounts_signin_text_per_shell :: proc(t: ^testing.T) {
 	ev :: proc(t: ^testing.T, got, want: string, loc := #caller_location) {testing.expect_value(t, got, want, loc)}
 	ev(t, accounts_signin_text(.Claude, dir, .Posix), `env CLAUDE_SECURESTORAGE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' CLAUDE_CONFIG_DIR='C:/Users/Ana O'\''Neil/claude-3' claude auth login`)
 	ev(t, accounts_signin_text(.Codex, "/Users/ana/codex-1", .Posix), "env CODEX_HOME='/Users/ana/codex-1' codex login")
-	ev(t, accounts_signin_text(.Gemini, "/Users/ana/gemini-1", .Posix), "env HOME='/Users/ana/gemini-1' agy login")
+	ev(t, accounts_signin_text(.Antigravity, "/Users/ana/gemini-1", .Posix), "env HOME='/Users/ana/gemini-1' agy login")
 	ev(t, accounts_signin_text(.Grok, "/Users/ana/grok-1", .Posix), "env GROK_HOME='/Users/ana/grok-1' grok login")
 	ev(t, accounts_signin_text(.Claude, dir, .PowerShell), "$was = $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR; try { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR = $env:CLAUDE_CONFIG_DIR = 'C:/Users/Ana O''Neil/claude-3'; claude auth login } finally { $env:CLAUDE_SECURESTORAGE_CONFIG_DIR, $env:CLAUDE_CONFIG_DIR = $was }")
 	ev(t, accounts_signin_text(.Codex, "C:/Users/O\u2019Neil/codex-1", .PowerShell), "$was = $env:CODEX_HOME; try { $env:CODEX_HOME = 'C:/Users/O\u2019\u2019Neil/codex-1'; codex login } finally { $env:CODEX_HOME = $was }")
-	ev(t, accounts_signin_text(.Gemini, "C:/g", .PowerShell), "$was = $env:HOME, $env:USERPROFILE; try { $env:HOME = $env:USERPROFILE = 'C:/g'; agy login } finally { $env:HOME, $env:USERPROFILE = $was }")
+	ev(t, accounts_signin_text(.Antigravity, "C:/g", .PowerShell), "$was = $env:HOME, $env:USERPROFILE; try { $env:HOME = $env:USERPROFILE = 'C:/g'; agy login } finally { $env:HOME, $env:USERPROFILE = $was }")
 	ev(t, accounts_signin_text(.Grok, "C:/g", .PowerShell), "$was = $env:GROK_HOME; try { $env:GROK_HOME = 'C:/g'; grok login } finally { $env:GROK_HOME = $was }")
 }
 
@@ -231,7 +231,7 @@ test_accounts_signin_text_runs :: proc(t: ^testing.T) {
 		{.Claude, "claude auth login", "CLAUDE_SECURESTORAGE_CONFIG_DIR"},
 		{.Claude, "claude auth login", "CLAUDE_CONFIG_DIR"},
 		{.Codex, "codex login", "CODEX_HOME"},
-		{.Gemini, "agy login", "USERPROFILE" when ODIN_OS == .Windows else "HOME"},
+		{.Antigravity, "agy login", "USERPROFILE" when ODIN_OS == .Windows else "HOME"},
 		{.Grok, "grok login", "GROK_HOME"},
 	}
 	for l in logins {
@@ -314,6 +314,6 @@ test_accounts_never_rotate_to_limited :: proc(t: ^testing.T) {
 	_, _ = accounts_on_limit(&s, .Claude, a, 0, now)
 	testing.expect_value(t, accounts_find(&s, a).limited_until, now + LIMIT_UNKNOWN_RETRY)
 	// Gemini has no accounts to rotate.
-	_, ok = accounts_on_limit(&s, .Gemini, "gemini-1", now + 60, now)
+	_, ok = accounts_on_limit(&s, .Antigravity, "gemini-1", now + 60, now)
 	testing.expect(t, !ok)
 }

@@ -46,7 +46,7 @@ collect_live_chats :: proc(d: ^Daemon, q: ^Live_Hist) {
 		r.key = strings.clone(th.id, q.al)
 		sid := th.claude_sid
 		if r.agent == .Codex && len(th.codex_sid) > 0 do sid = th.codex_sid
-		if r.agent == .Gemini && len(th.gemini_sid) > 0 do sid = th.gemini_sid
+		if r.agent == .Antigravity && len(th.gemini_sid) > 0 do sid = th.gemini_sid
 		if len(th.acp_sid) > 0 && (r.agent == .OpenCode || r.agent == .Generic || strings.has_prefix(th.model_id, ACP_MODEL_PREFIX)) do sid = th.acp_sid
 		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : (len(th.gemini_sid) > 0 ? th.gemini_sid : th.acp_sid)
 		r.sid = strings.clone(sid, q.al)

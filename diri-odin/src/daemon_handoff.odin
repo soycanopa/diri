@@ -375,7 +375,7 @@ provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
 	switch s {
 	case "claude": return .Claude, true
 	case "codex":  return .Codex, true
-	case "gemini": return .Gemini, true
+	case "gemini": return .Antigravity, true
 	case "acp":    return .Acp, true
 	}
 	return .Claude, false

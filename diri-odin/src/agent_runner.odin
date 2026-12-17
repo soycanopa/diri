@@ -318,7 +318,7 @@ thread_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider) -> strin
 	switch provider {
 	case .Claude: return t.claude_sid
 	case .Codex:  return t.codex_sid
-	case .Gemini: return t.gemini_sid
+	case .Antigravity: return t.gemini_sid
 	case .Acp:    return t.acp_sid
 	}
 	return ""
@@ -335,7 +335,7 @@ thread_set_provider_sid :: proc(t: ^Store_Thread, provider: Agent_Provider, sid:
 		if t.codex_sid == sid do return
 		delete(t.codex_sid)
 		t.codex_sid = strings.clone(sid)
-	case .Gemini:
+	case .Antigravity:
 		if t.gemini_sid == sid do return
 		delete(t.gemini_sid)
 		t.gemini_sid = strings.clone(sid)
@@ -414,7 +414,7 @@ handoff_write_turns :: proc(sb: ^strings.Builder, t: ^Store_Thread, from: int) {
 
 // Builds the effective prompt sent to the chosen CLI.
 // - Same provider with an active native session ID -> returns raw user_prompt (native --resume!).
-// - Switching providers mid-thread (e.g. Claude -> Gemini or Claude -> Codex) ->
+// - Switching providers mid-thread (e.g. Claude -> Antigravity or Claude -> Codex) ->
 //   automatically packages recent turns as a concise portable handoff so the new model continues seamlessly!
 build_effective_prompt :: proc(
 	t: ^Store_Thread,
@@ -600,7 +600,7 @@ build_provider_argv :: proc(
 			append(&argv, strings.clone_to_cstring(prompt, allocator))
 		}
 
-	case .Gemini:
+	case .Antigravity:
 		// Uses signed-in `agy` CLI for live Gemini 4 (Neon / Carbon / Hydrogen) with native --resume!
 		append(&argv, cstring("agy"))
 		append(&argv, cstring("--output-format"))
@@ -617,7 +617,7 @@ build_provider_argv :: proc(
 		for ea in extra_args {
 			if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 		}
-		for pa in perm_mode_args(.Gemini, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
+		for pa in perm_mode_args(.Antigravity, perm) do append(&argv, strings.clone_to_cstring(pa, allocator))
 		append(&argv, cstring("-p"))
 		append(&argv, strings.clone_to_cstring(prompt, allocator))
 	case .Acp:
@@ -874,7 +874,7 @@ parse_provider_stream_line :: proc(
 			}
 		}
 
-	case .Gemini:
+	case .Antigravity:
 		// Supports BOTH `agy --output-format stream-json` (event/step_update/result) AND `gemini -o stream-json`
 		if cid := json_obj_str(obj, "conversation_id", ""); len(cid) > 0 {
 			ev.session_id = strings.clone(cid, allocator)
@@ -947,13 +947,13 @@ parse_provider_stream_line :: proc(
 							ev.fallback_full_text = strings.clone(resp, allocator)
 							ev.final_result_text = strings.clone(resp, allocator)
 						} else if da, has_da := robj["denied_actions"].(json.Array); has_da && len(da) > 0 {
-							ev.error_text = tool_denied_line("Gemini", allocator) // no reply after a denial: say so
+							ev.error_text = tool_denied_line("Antigravity", allocator) // no reply after a denial: say so
 						}
 					}
 				}
 			case "error":
 				ev.is_done = true
-				ev.error_text = strings.clone(json_obj_str(obj, "message", "Gemini error"), allocator)
+				ev.error_text = strings.clone(json_obj_str(obj, "message", "Antigravity error"), allocator)
 			}
 			return ev, true
 		}
@@ -975,7 +975,7 @@ parse_provider_stream_line :: proc(
 			ev.step_label = fmt.aprintf("Using %s", tname, allocator = allocator)
 			ev.step_meta = {kind = .Other}
 		case "error":
-			ev.error_text = strings.clone(json_obj_str(obj, "message", "Gemini error"), allocator)
+			ev.error_text = strings.clone(json_obj_str(obj, "message", "Antigravity error"), allocator)
 		case "user":
 			if mv, has_m := obj["message"]; has_m {
 				if mobj, is_mo := mv.(json.Object); is_mo {
@@ -1009,7 +1009,7 @@ parse_provider_stream_line :: proc(
 		case "result":
 			ev.is_done = true
 			if json_obj_str(obj, "status", "") == "error" {
-				ev.error_text = strings.clone(json_obj_str(obj, "error", "Gemini failed"), allocator)
+				ev.error_text = strings.clone(json_obj_str(obj, "error", "Antigravity failed"), allocator)
 			}
 		}
 	case .Acp:
@@ -1050,12 +1050,12 @@ test_provider_stream_parsers :: proc(t: ^testing.T) {
 	testing.expect(t, cok2, "codex message parsed")
 	testing.expect_value(t, cx2.text_delta, "Done!")
 
-	// Gemini (`agy` stream-json) init + step_update delta
-	gm1, gok1 := parse_provider_stream_line(.Gemini, `{"event":"init","conversation_id":"gm-777"}`)
+	// Antigravity (`agy` stream-json) init + step_update delta
+	gm1, gok1 := parse_provider_stream_line(.Antigravity, `{"event":"init","conversation_id":"gm-777"}`)
 	testing.expect(t, gok1, "gemini agy init parsed")
 	testing.expect_value(t, gm1.session_id, "gm-777")
 
-	gm2, gok2 := parse_provider_stream_line(.Gemini, `{"event":"step_update","step_update":{"conversation_id":"gm-777","step_type":"agent_response","text_delta":"Hi from Gemini 4 Neon"}}`)
+	gm2, gok2 := parse_provider_stream_line(.Antigravity, `{"event":"step_update","step_update":{"conversation_id":"gm-777","step_type":"agent_response","text_delta":"Hi from Gemini 4 Neon"}}`)
 	testing.expect(t, gok2, "gemini agy delta parsed")
 	testing.expect_value(t, gm2.text_delta, "Hi from Gemini 4 Neon")
 }
@@ -1077,8 +1077,8 @@ test_mid_thread_model_switch_handoff :: proc(t: ^testing.T) {
 	defer delete(same_p)
 	testing.expect_value(t, same_p, "Multiply by 3")
 
-	// Cross provider (Claude -> Gemini): packages recent turns for seamless continuation!
-	cross_p := build_effective_prompt(&th, .Gemini, "Now explain why")
+	// Cross provider (Claude -> Antigravity): packages recent turns for seamless continuation!
+	cross_p := build_effective_prompt(&th, .Antigravity, "Now explain why")
 	defer delete(cross_p)
 	testing.expect(t, strings.contains(cross_p, "mid-thread handoff"), "cross-provider prompt includes handoff header")
 	testing.expect(t, strings.contains(cross_p, "What is 2+2?"), "cross-provider prompt includes prior user message")
@@ -1095,14 +1095,14 @@ test_handoff_keeps_the_newest :: proc(t: ^testing.T) {
 		append(&th.messages, Store_Message{from_user = i % 2 == 0, model_id = strings.clone("claude-haiku-4-5"), text = strings.clone(fmt.tprintf("<%d>%s<end %d>", i, long, i))})
 	}
 	append(&th.messages[59].steps, strings.clone("Edited src/a.odin"))
-	p := build_effective_prompt(&th, .Gemini, "go on", context.temp_allocator)
+	p := build_effective_prompt(&th, .Antigravity, "go on", context.temp_allocator)
 	testing.expect(t, strings.contains(p, "<59>") && strings.contains(p, "<end 59>") && strings.contains(p, "<58>"), "the last messages, start and end")
 	testing.expect(t, strings.contains(p, "Edited src/a.odin"))
 	testing.expect(t, !strings.contains(p, "<0>") && strings.contains(p, "earlier messages are left out"))
 	testing.expect(t, strings.index(p, "<58>") < strings.index(p, "<59>") && strings.has_suffix(p, "go on"))
 	testing.expect(t, len(p) < HANDOFF_BYTES + 2000 && utf8.valid_string(p))
 
-	// Claude comes back: only what Gemini did since.
+	// Claude comes back: only what Antigravity did since.
 	delete(th.last_provider)
 	th.last_provider = strings.clone("gemini")
 	append(&th.messages, Store_Message{from_user = true, text = strings.clone("to gemini")})

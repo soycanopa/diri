@@ -138,7 +138,7 @@ move_provider_agent :: proc(p: Agent_Provider) -> string {
 	#partial switch p {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
-	case .Gemini: return "Gemini"
+	case .Antigravity: return "Antigravity"
 	}
 	return "Chat"
 }

@@ -46,7 +46,7 @@ term_tui_provider :: proc(agent: Tui_Agent_Kind) -> (Agent_Provider, bool) {
 	#partial switch agent {
 	case .Claude:               return .Claude, true
 	case .Codex:                return .Codex, true
-	case .Gemini, .Antigravity: return .Gemini, true
+	case .Gemini, .Antigravity: return .Antigravity, true
 	}
 	return .Claude, false
 }

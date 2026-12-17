@@ -545,7 +545,7 @@ mcpx_secrets_save :: proc(dir: string, s: ^Mcpx_Secrets) -> bool {
 // ── Importing from the agents' own settings (read only) ──────────────────────
 
 Mcpx_Import :: struct {
-	from:          string, // "Claude Code", "Claude plugin", "Codex", "Cursor", "OpenCode", "Gemini", "Claude Desktop", "Project"
+	from:          string, // "Claude Code", "Claude plugin", "Codex", "Cursor", "OpenCode", "Antigravity", "Claude Desktop", "Project"
 	name:          string,
 	url:           string,
 	command:       string,
@@ -731,7 +731,7 @@ mcpx_scan_opencode :: proc(home: string, have: ^Mcpx_Config, out: ^[dynamic]Mcpx
 	}
 }
 
-// Servers in Claude Code (user, project & plugins), Codex, Cursor, OpenCode, Gemini / Antigravity
+// Servers in Claude Code (user, project & plugins), Codex, Cursor, OpenCode, Antigravity
 // and Claude Desktop that Diri doesn't have yet. Deduplicated across every source. Reads only;
 // never writes any external file.
 mcpx_scan_imports :: proc(home: string, have: ^Mcpx_Config, out: ^[dynamic]Mcpx_Import, cwd: string = "") {
@@ -779,9 +779,9 @@ mcpx_scan_imports :: proc(home: string, have: ^Mcpx_Config, out: ^[dynamic]Mcpx_
 	// 6. OpenCode (~/.config/opencode/opencode.json)
 	mcpx_scan_opencode(home, have, out)
 	// 7. Gemini CLI & Antigravity
-	mcpx_scan_json_file("Gemini", home, fmt.tprintf("%s/.gemini/settings.json", home), "mcpServers", have, out)
-	mcpx_scan_json_file("Gemini", home, fmt.tprintf("%s/.gemini/antigravity/mcp_config.json", home), "mcpServers", have, out)
-	mcpx_scan_json_file("Gemini", home, fmt.tprintf("%s/.gemini/config/mcp_config.json", home), "mcpServers", have, out)
+	mcpx_scan_json_file("Antigravity", home, fmt.tprintf("%s/.gemini/settings.json", home), "mcpServers", have, out)
+	mcpx_scan_json_file("Antigravity", home, fmt.tprintf("%s/.gemini/antigravity/mcp_config.json", home), "mcpServers", have, out)
+	mcpx_scan_json_file("Antigravity", home, fmt.tprintf("%s/.gemini/config/mcp_config.json", home), "mcpServers", have, out)
 	// 8. Claude Desktop
 	when ODIN_OS == .Darwin {
 		mcpx_scan_json_file("Claude Desktop", home, fmt.tprintf("%s/Library/Application Support/Claude/claude_desktop_config.json", home), "mcpServers", have, out)

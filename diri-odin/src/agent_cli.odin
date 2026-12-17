@@ -9,7 +9,7 @@ import "core:strings"
 // CLI entry points for per-agent defaults, sessions, and schedules — exact parity with the
 // Settings › General › Agents UI and the MCP tools:
 //
-//   diri-odin --agent-defaults [--agent claude|codex|gemini] [--model <id|default>] [--effort <level|default>] [--extra-args <flags>] [--sock <path>]
+//   diri-odin --agent-defaults [--agent claude|codex|antigravity] [--model <id|default>] [--effort <level|default>] [--extra-args <flags>] [--sock <path>]
 //   diri-odin --schedule [--list | --delete <id> | --prompt <text> (--when <words> | --cron <expr> | --in-minutes <n>) [--model <id>] [--effort <level>] [--extra-args <flags>] [--name <name>] [--cwd <dir>] [--host <host>] [--id <id>] [--paused true|false]] [--sock <path>]
 //   diri-odin --open-session [--kind chat|claude|codex|...] [--model <id>] [--effort <level>] [--extra-args <flags>] [--cwd <dir>] [--title <title>] [--prompt <text>] [--host <host>] [--sock <path>]
 
@@ -51,7 +51,7 @@ agent_defaults_cli_run :: proc(args: []string, direct: ^Daemon = nil) -> (out: s
 			if !ok do return "Missing value for --extra-args", true
 			obj["extra_args"] = json.String(v)
 		case "-h", "--help":
-			return "Usage: diri-odin --agent-defaults [--agent claude|codex|gemini] [--model <id|default>] [--effort <level|default>] [--extra-args <flags>] [--sock <path>]", false
+			return "Usage: diri-odin --agent-defaults [--agent claude|codex|antigravity] [--model <id|default>] [--effort <level|default>] [--extra-args <flags>] [--sock <path>]", false
 		case:
 			return fmt.tprintf("Unknown flag: %s", a), true
 		}

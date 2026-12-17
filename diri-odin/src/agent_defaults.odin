@@ -13,17 +13,18 @@ import "core:thread"
 
 // ── Per-agent defaults & CLI launch arguments ───────────────────────────────
 // Persisted in ~/.diri-odin/agent-defaults.json (next to effort.json). Each built-in agent
-// (Claude Code, Codex, Gemini) can have:
+// (Claude Code, Codex, Antigravity) can have:
 //   - an optional default model (empty = inherit the underlying CLI's default, omitting --model / -m)
 //   - an optional reasoning effort (stored in effort.json via effort.odin; Default = CLI default)
 //   - optional additional CLI launch arguments (split into argv tokens, never run through a shell)
 //
-// Picking `"claude:default"`, `"codex:default"`, or `"gemini:default"` for a session or schedule
+// Picking `"claude:default"`, `"codex:default"`, or `"antigravity:default"` for a session or schedule
 // resolves through that agent's default_model when set, or omits the model flag entirely when unset.
 
 CLAUDE_DEFAULT_MODEL_ID :: "claude:default"
 CODEX_DEFAULT_MODEL_ID  :: "codex:default"
-GEMINI_DEFAULT_MODEL_ID :: "gemini:default"
+ANTIGRAVITY_DEFAULT_MODEL_ID :: "antigravity:default"
+LEGACY_GEMINI_DEFAULT_MODEL_ID :: "gemini:default" // stored before the Antigravity rename
 
 Agent_Default_Entry :: struct {
 	disabled:      bool,
@@ -73,7 +74,7 @@ agent_provider_bin_name :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return "claude"
 	case .Codex:  return "codex"
-	case .Gemini: return "agy"
+	case .Antigravity: return "agy"
 	case .Acp:    return ""
 	}
 	return ""
@@ -100,7 +101,7 @@ agent_provider_parse :: proc(raw: string) -> (Agent_Provider, bool) {
 	case "codex", "openai":
 		return .Codex, true
 	case "gemini", "agy", "antigravity":
-		return .Gemini, true
+		return .Antigravity, true
 	}
 	return .Claude, false
 }
@@ -109,7 +110,7 @@ agent_provider_label :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return "Claude Code"
 	case .Codex:  return "Codex"
-	case .Gemini: return "Gemini"
+	case .Antigravity: return "Antigravity"
 	case .Acp:    return "ACP"
 	}
 	return "Agent"
@@ -119,7 +120,7 @@ model_cli_default_id :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return CLAUDE_DEFAULT_MODEL_ID
 	case .Codex:  return CODEX_DEFAULT_MODEL_ID
-	case .Gemini: return GEMINI_DEFAULT_MODEL_ID
+	case .Antigravity: return ANTIGRAVITY_DEFAULT_MODEL_ID
 	case .Acp:    return ""
 	}
 	return ""
@@ -128,7 +129,7 @@ model_cli_default_id :: proc(p: Agent_Provider) -> string {
 // True when `id` asks the CLI to use its own configured model (no --model / -m flag).
 model_is_cli_default :: proc(id: string) -> bool {
 	switch id {
-	case CLAUDE_DEFAULT_MODEL_ID, CODEX_DEFAULT_MODEL_ID, GEMINI_DEFAULT_MODEL_ID, "claude", "codex", "gemini", "default":
+	case CLAUDE_DEFAULT_MODEL_ID, CODEX_DEFAULT_MODEL_ID, ANTIGRAVITY_DEFAULT_MODEL_ID, LEGACY_GEMINI_DEFAULT_MODEL_ID, "claude", "codex", "gemini", "antigravity", "agy", "default":
 		return true
 	}
 	return false
@@ -139,7 +140,7 @@ model_cli_default_provider :: proc(id: string) -> (Agent_Provider, bool) {
 	switch id {
 	case CLAUDE_DEFAULT_MODEL_ID: return .Claude, true
 	case CODEX_DEFAULT_MODEL_ID:  return .Codex, true
-	case GEMINI_DEFAULT_MODEL_ID: return .Gemini, true
+	case ANTIGRAVITY_DEFAULT_MODEL_ID, LEGACY_GEMINI_DEFAULT_MODEL_ID: return .Antigravity, true
 	}
 	return .Claude, false
 }
@@ -161,8 +162,8 @@ model_cli_default_spec :: proc(p: Agent_Provider) -> Model_Spec {
 		return Model_Spec{id = CLAUDE_DEFAULT_MODEL_ID, label = "Claude Code (default)", short = "Claude", provider = .Claude, logo_id = 0, efforts = eff}
 	case .Codex:
 		return Model_Spec{id = CODEX_DEFAULT_MODEL_ID, label = "Codex (default)", short = "Codex", provider = .Codex, logo_id = 1, efforts = eff}
-	case .Gemini:
-		return Model_Spec{id = GEMINI_DEFAULT_MODEL_ID, label = "Gemini (default)", short = "Gemini", provider = .Gemini, logo_id = 3, efforts = eff}
+	case .Antigravity:
+		return Model_Spec{id = ANTIGRAVITY_DEFAULT_MODEL_ID, label = "Antigravity (default)", short = "Antigravity", provider = .Antigravity, logo_id = 3, efforts = eff}
 	case .Acp:
 		return {}
 	}
@@ -231,7 +232,7 @@ agent_defaults_decode_unlocked :: proc(text: string) {
 	if jerr != .None do return
 	root, ok := val.(json.Object)
 	if !ok do return
-	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+	for p in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
 		pv, has := root[provider_name(p)]
 		if !has do continue
 		po, is_o := pv.(json.Object)
@@ -270,7 +271,7 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 	sb := strings.builder_make(allocator)
 	strings.write_byte(&sb, '{')
 	first := true
-	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+	for p in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
 		e := g_agent_def[p]
 		if !e.disabled && len(e.default_model) == 0 && len(e.extra_args) == 0 && len(e.binary_path) == 0 && len(e.env_vars) == 0 do continue
 		if !first do strings.write_byte(&sb, ',')
@@ -778,7 +779,7 @@ agent_diag_refresh_one_async :: proc(p: Agent_Provider) {
 }
 
 agent_diag_refresh_all_async :: proc() {
-	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+	for p in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
 		agent_diag_refresh_one_async(p)
 	}
 }
@@ -860,7 +861,7 @@ effort_parse_or_default :: proc(raw: string) -> (Effort_Level, bool) {
 agent_defaults_snapshot_json :: proc(allocator: mem.Allocator = context.temp_allocator) -> string {
 	sb := strings.builder_make(allocator)
 	strings.write_string(&sb, `{"ok":true,"agents":{`)
-	for p, i in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+	for p, i in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
 		if i > 0 do strings.write_byte(&sb, ',')
 		en := agent_defaults_enabled(p)
 		dm := agent_defaults_model(p, context.temp_allocator)
@@ -927,7 +928,7 @@ agent_defaults_daemon_handle_op :: proc(op: string, obj: json.Object, allocator 
 	raw_agent := strings.trim_space(json_obj_str(obj, "agent", ""))
 	prov, ok_p := agent_provider_parse(raw_agent)
 	if !ok_p {
-		return strings.clone(`{"ev":"mcp_result","ok":false,"error":"Unknown agent (use claude, codex, or gemini)"}`, allocator)
+		return strings.clone(`{"ev":"mcp_result","ok":false,"error":"Unknown agent (use claude, codex, or antigravity)"}`, allocator)
 	}
 	if _, has_en := obj["enabled"]; has_en {
 		agent_defaults_set_enabled(prov, json_obj_bool(obj, "enabled", true))

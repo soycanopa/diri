@@ -30,7 +30,7 @@ models_fixture_bank :: proc(allocator := context.allocator) -> ^Model_Bank {
 	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
 	status[.Claude] = models_parse_claude_init(MODEL_FIXTURE_CLAUDE_INIT, &per[.Claude], context.temp_allocator) ? .Ok : .Empty
 	status[.Codex] = models_parse_codex_cache(MODEL_FIXTURE_CODEX_CACHE, &per[.Codex], context.temp_allocator) ? .Ok : .Empty
-	status[.Gemini] = models_parse_agy_list(MODEL_FIXTURE_AGY_MODELS, &per[.Gemini], context.temp_allocator) ? .Ok : .Empty
+	status[.Antigravity] = models_parse_agy_list(MODEL_FIXTURE_AGY_MODELS, &per[.Antigravity], context.temp_allocator) ? .Ok : .Empty
 	return model_bank_build(&per, status, 1, allocator)
 }
 
@@ -97,7 +97,7 @@ test_models_parse_agy_list :: proc(t: ^testing.T) {
 		testing.expect_value(t, listed[5], "claude-opus-5-5-high")
 	}
 	low, ok := entry_find(es[:], "gemini-4-neon-low")
-	testing.expect(t, ok && !low.listed && low.label == "Gemini 4 Neon (Low)" && low.provider == .Gemini)
+	testing.expect(t, ok && !low.listed && low.label == "Gemini 4 Neon (Low)" && low.provider == .Antigravity)
 	none := make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
 	testing.expect(t, !models_parse_agy_list("Fetching available models...\nError: not signed in\n", &none, context.temp_allocator))
 }
@@ -107,14 +107,14 @@ test_models_cache_roundtrip :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	b := models_fixture_bank()
 	defer free(b)
-	b.status[.Gemini] = .Unavailable
+	b.status[.Antigravity] = .Unavailable
 	text := models_cache_encode(b, context.temp_allocator)
 	b2, ok := models_cache_decode(text, context.temp_allocator)
 	testing.expect(t, ok)
 	if !ok do return
 	testing.expect_value(t, b2.count, b.count)
 	testing.expect_value(t, b2.listed, b.listed)
-	testing.expect_value(t, b2.status[.Gemini], Model_Provider_Status.Unavailable)
+	testing.expect_value(t, b2.status[.Antigravity], Model_Provider_Status.Unavailable)
 	testing.expect_value(t, b2.status[.Claude], Model_Provider_Status.Ok)
 	for i in 0 ..< b.count {
 		testing.expect_value(t, b2.specs[i].id, b.specs[i].id)
@@ -129,7 +129,7 @@ test_models_cache_roundtrip :: proc(t: ^testing.T) {
 test_models_empty_provider_is_honest :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	per: [Agent_Provider][dynamic]Model_Entry
-	status := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Unavailable, .Gemini = .Empty, .Acp = .Unavailable}
+	status := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Unavailable, .Antigravity = .Empty, .Acp = .Unavailable}
 	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
 	models_parse_claude_init(MODEL_FIXTURE_CLAUDE_INIT, &per[.Claude], context.temp_allocator)
 	b := model_bank_build(&per, status, 1, context.temp_allocator)
@@ -159,7 +159,7 @@ test_models_unknown_id_displays_raw :: proc(t: ^testing.T) {
 	testing.expect_value(t, model_index_by_id("claude-nonexistent-9"), -1)
 	g := model_spec_by_id("gemini-9-imaginary")
 	testing.expect_value(t, g.label, "gemini-9-imaginary")
-	testing.expect_value(t, g.provider, Agent_Provider.Gemini)
+	testing.expect_value(t, g.provider, Agent_Provider.Antigravity)
 	x := model_spec_by_id("gpt-9-unlisted")
 	testing.expect_value(t, x.label, "gpt-9-unlisted")
 	testing.expect_value(t, x.provider, Agent_Provider.Codex)

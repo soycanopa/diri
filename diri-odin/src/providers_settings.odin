@@ -1,7 +1,7 @@
 package diri
 
 // Settings › Providers: the agents whose models the picker offers, each with one switch.
-// Not Accounts: a provider here is an agent Diri can launch (Claude Code, Codex, Gemini and
+// Not Accounts: a provider here is an agent Diri can launch (Claude Code, Codex, Antigravity and
 // every installed ACP agent), while Accounts are logins for those agents. A provider switched
 // off stays installed and signed in; it is only kept out of the model picker. The same flags
 // are also edited from Settings › General › Agents (defaults, CLI paths and arguments) and
@@ -141,7 +141,7 @@ providers_builtin_from_id :: proc(id: string) -> (Agent_Provider, bool) {
 	switch id {
 	case "claude": return .Claude, true
 	case "codex":  return .Codex, true
-	case "gemini": return .Gemini, true
+	case "gemini": return .Antigravity, true
 	}
 	return .Claude, false
 }
@@ -368,7 +368,7 @@ providers_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th:
 	old_fade := scroll_fade_push(dl, vp, sa.offset, sa.content_h)
 	y := pane.y + 66 - scroll_shown(sa)
 
-	builtin := [3]Agent_Provider{.Claude, .Codex, .Gemini}
+	builtin := [3]Agent_Provider{.Claude, .Codex, .Antigravity}
 	for p, i in builtin {
 		if i > 0 do draw_rect(dl, Rect{px, y, pw, 1}, th.border)
 		on := agent_defaults_enabled(p)
@@ -462,7 +462,7 @@ providers_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return false
 	}
 
-	builtin := [3]Agent_Provider{.Claude, .Codex, .Gemini}
+	builtin := [3]Agent_Provider{.Claude, .Codex, .Antigravity}
 	for p, i in builtin {
 		if u.builtin_toggle_r[i].w > 0 && rect_contains(u.builtin_toggle_r[i], x, y) {
 			providers_send_builtin(app, p, !agent_defaults_enabled(p))

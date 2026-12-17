@@ -115,7 +115,7 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 			phone_json_str(&q.sb, m.id)
 			strings.write_string(&q.sb, `,"label":`)
 			phone_json_str(&q.sb, m.label)
-			names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Gemini = "gemini", .Acp = "acp"}
+			names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Antigravity = "gemini", .Acp = "acp"}
 			fmt.sbprintf(&q.sb, `,"provider":"%s","available":%v,"efforts":[`, names[m.provider], model_provider_status(m.provider) != .Unavailable)
 			lv: [16]Effort_Level
 			n := effort_options(m, &lv)
@@ -469,7 +469,7 @@ model_for :: proc(d: ^Daemon, q: ^Spawn) -> (Model_Spec, bool) {
 		m := model_spec_by_id(q.model)
 		return m, m.id == q.model
 	}
-	want := q.kind == .Codex ? Agent_Provider.Codex : q.kind == .Gemini ? Agent_Provider.Gemini : Agent_Provider.Claude
+	want := q.kind == .Codex ? Agent_Provider.Codex : q.kind == .Gemini ? Agent_Provider.Antigravity : Agent_Provider.Claude
 	def := model_spec_by_id(len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)
 	if def.provider == want && len(d.state.prefs.default_model) > 0 do return def, true
 	last, at := "", i64(-1) // else what this agent ran with last

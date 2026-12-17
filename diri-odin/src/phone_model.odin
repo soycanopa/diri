@@ -188,7 +188,7 @@ phone_chat_kind :: proc(th: ^Store_Thread) -> string {
 	switch model_spec_by_id(th.model_id).provider {
 	case .Claude: return "claude-code"
 	case .Codex: return "codex"
-	case .Gemini: return "gemini"
+	case .Antigravity: return "gemini" // stable phone wire id
 	case .Acp:
 		if len(th.acp_agent) > 0 do return strings.trim_prefix(th.acp_agent, "acp:")
 		return strings.trim_prefix(th.model_id, "acp:")

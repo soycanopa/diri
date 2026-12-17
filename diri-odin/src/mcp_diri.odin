@@ -117,7 +117,7 @@ mcp_target_from_provider :: proc(p: Agent_Provider) -> Mcp_Agent_Target {
 	switch p {
 	case .Claude: return .Claude
 	case .Codex:  return .Codex
-	case .Gemini: return .Agy
+	case .Antigravity: return .Agy
 	case .Acp:    return .Generic
 	}
 	return .Generic
@@ -2367,7 +2367,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean"}},"required":["session_id"]}},` +
 		`{"name":"diri_split_pane","description":"Show an existing or new session in a split pane.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string"},"target_session_id":{"type":"string"},"kind":{"type":"string","enum":["chat","claude","codex","gemini","agy","pi","opencode","cursor","amp","terminal","shell"]},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"cwd":{"type":"string"},"prompt":{"type":"string"}},"required":["direction"]}},` +
 		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"post_to_parent":{"type":"boolean"},"reply_to_preview":{"type":"string"}},"required":["session_id","prompt"]}},` +
-		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Gemini, @Neon): opens a child session and posts its reply in the parent chat.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"}},"required":["agent","prompt"]}},` +
+		`{"name":"diri_tag_agent","description":"Ask another model (@Fast, @Claude, @Opus, @Haiku, @Codex, @Antigravity, @Neon): opens a child session and posts its reply in the parent chat.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"}},"required":["agent","prompt"]}},` +
 		`{"name":"diri_read_session","description":"Read a session's latest messages, status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"include_steps":{"type":"boolean","description":"Include tool steps."},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
 		`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn, then return its final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"timeout_s":{"type":"number","description":"Default 300."},"poll_ms":{"type":"integer","description":"Default 120."}},"required":["session_id"]}},` +
 		`{"name":"diri_whoami","description":"The calling session (ID, parent, children) and what the split panes beside it show. Call when the user says 'this' or 'here'.","inputSchema":{"type":"object","properties":{}}},` +
@@ -2388,7 +2388,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`,` + SCHED_MCP_TOOLS_JSON + // schedules_mcp.odin
 		`,` + EVENTS_MCP_TOOLS_JSON + // events_mcp.odin
 		`,` + FAM_MCP_TOOLS_JSON + // term_family.odin
-		`,{"name":"diri_agent_defaults","description":"Get or set per-agent default model, effort, and CLI args.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex","gemini"]},"default_model":{"type":"string"},"effort":{"type":"string"},"extra_args":{}}}}` +
+		`,{"name":"diri_agent_defaults","description":"Get or set per-agent default model, effort, and CLI args.","inputSchema":{"type":"object","properties":{"agent":{"type":"string","enum":["claude","codex","antigravity"]},"default_model":{"type":"string"},"effort":{"type":"string"},"extra_args":{}}}}` +
 		`]}`
 	return strings.clone(TOOLS_JSON, allocator)
 }

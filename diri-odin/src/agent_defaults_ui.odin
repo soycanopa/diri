@@ -22,7 +22,7 @@ AGENT_DEF_OPT_MAX :: 16
 AGENT_DEF_ACP_MAX :: 24
 
 @(private = "file")
-AGENT_DEF_PROVS := [3]Agent_Provider{.Claude, .Codex, .Gemini}
+AGENT_DEF_PROVS := [3]Agent_Provider{.Claude, .Codex, .Antigravity}
 
 // 3 text fields per built-in provider: 0 = binary_path, 1 = extra_args, 2 = env_vars.
 @(private = "file")

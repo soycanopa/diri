@@ -37,7 +37,7 @@ import "core:testing"
 
 // agy's ACP session mode for a Diri permission mode ("" = leave agy's default).
 gemini_acp_mode :: proc(m: Perm_Mode) -> string {
-	switch perm_mode_effective(.Gemini, m) {
+	switch perm_mode_effective(.Antigravity, m) {
 	case .Unset, .Auto_Edit: return "accept-edits"
 	case .Ask:               return "default"
 	case .Plan:              return "plan"
@@ -63,7 +63,7 @@ gemini_acp_argv :: proc(attachments: []string, perm: Perm_Mode, extra_args: []st
 	for ea in extra_args {
 		if len(ea) > 0 do append(&argv, strings.clone_to_cstring(ea, allocator))
 	}
-	if perm_mode_effective(.Gemini, perm) == .Full do append(&argv, cstring("--dangerously-skip-permissions"))
+	if perm_mode_effective(.Antigravity, perm) == .Full do append(&argv, cstring("--dangerously-skip-permissions"))
 	append(&argv, nil)
 	return argv
 }
@@ -72,7 +72,7 @@ gemini_acp_argv :: proc(attachments: []string, perm: Perm_Mode, extra_args: []st
 gemini_acp_job_setup :: proc(job: ^Daemon_Job, spec: Model_Spec, perm: Perm_Mode) {
 	r := job.acp
 	if r == nil do return
-	r.provider = .Gemini
+	r.provider = .Antigravity
 	delete(r.set_model)
 	delete(r.set_mode)
 	r.set_model = model_is_cli_default(spec.id) ? "" : strings.clone(model_effort_variant_id(spec, spec.effort))
@@ -119,9 +119,9 @@ test_gemini_acp_argv_and_modes :: proc(t: ^testing.T) {
 	testing.expect_value(t, gemini_acp_mode(.Ask), "default")
 	testing.expect_value(t, gemini_acp_mode(.Plan), "plan")
 	testing.expect_value(t, gemini_acp_mode(.Full), "")
-	// Ask is a real mode for Gemini now: it stops to ask instead of running read-only.
-	testing.expect(t, perm_mode_supported(.Gemini, .Ask))
-	testing.expect_value(t, perm_mode_fallback_note(.Gemini), "")
+	// Ask is a real mode for Antigravity now: it stops to ask instead of running read-only.
+	testing.expect(t, perm_mode_supported(.Antigravity, .Ask))
+	testing.expect_value(t, perm_mode_fallback_note(.Antigravity), "")
 }
 
 // The `agy -p` stream (remote chats): the step that used to read "tool" is named, and a soft
@@ -130,17 +130,17 @@ test_gemini_acp_argv_and_modes :: proc(t: ^testing.T) {
 test_agy_print_mode_denial_is_visible :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	active := `{"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"state":"ACTIVE","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"Arguments":{"app":"Safari"},"ServerName":"diri-computer-use","ToolName":"open_app"}}}}`
-	ev, ok := parse_provider_stream_line(.Gemini, active)
+	ev, ok := parse_provider_stream_line(.Antigravity, active)
 	testing.expect(t, ok)
 	testing.expect(t, ev.has_tool_use)
 	testing.expect_value(t, ev.tool_uses[0].label, "Computer use · open app")
 	denied := `{"event":"step_update","step_update":{"conversation_id":"c1","step_index":2,"state":"ERROR","step_type":"tool","tool_name":"call_mcp_tool","tool_info":{"name":"call_mcp_tool","parameters":{"ServerName":"diri-computer-use","ToolName":"open_app"},"error":{"type":"TOOL_ERROR","message":"permission check failed for mcp \"diri-computer-use/open_app\": user denied permission for mcp(diri-computer-use/open_app)"}}}}`
-	ev2, _ := parse_provider_stream_line(.Gemini, denied)
+	ev2, _ := parse_provider_stream_line(.Antigravity, denied)
 	testing.expect_value(t, ev2.tool_uses[0].label, "Denied: Computer use · open app")
 	testing.expect_value(t, ev2.tool_uses[0].id, ev.tool_uses[0].id) // same step, relabelled in place
 	result := `{"event":"result","result":{"conversation_id":"c1","status":"SUCCESS","response":"","denied_actions":[{"action":"mcp","display_name":"McpTool"}]}}`
-	ev3, _ := parse_provider_stream_line(.Gemini, result)
-	testing.expect_value(t, ev3.error_text, "Gemini wasn't allowed to use this tool.")
+	ev3, _ := parse_provider_stream_line(.Antigravity, result)
+	testing.expect_value(t, ev3.error_text, "Antigravity wasn't allowed to use this tool.")
 }
 
 // Match agy's two model error formats, never an arbitrary 404 in tool output.

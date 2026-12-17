@@ -365,7 +365,7 @@ sched_agent_words :: proc(model_id: string, effort: Effort_Level = .Default) -> 
 	#partial switch spec.provider {
 	case .Claude: name = strings.has_prefix(spec.label, "Claude") ? "" : "Claude Code"
 	case .Codex:  name = strings.has_prefix(spec.label, "Codex") ? "" : "Codex"
-	case .Gemini: name = strings.has_prefix(spec.label, "Gemini") ? "" : "Gemini"
+	case .Antigravity: name = strings.has_prefix(spec.label, "Antigravity") ? "" : "Antigravity"
 	}
 	base := len(name) == 0 ? spec.label : fmt.tprintf("%s, %s", name, spec.label)
 	eff := effort_clamp(spec, effort)

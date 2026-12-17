@@ -14,7 +14,7 @@ import "core:strings"
 // - Codex: each account keeps its auth.json in a private slot; the active one is swapped into
 //   ~/.codex/auth.json (Codex reads it once per launch). Switching away first saves the live file
 //   back to its own slot when it still belongs to that account (Codex refreshes tokens in place).
-// - Gemini (agy): the same slot per login for antigravity-oauth-token, swapping the live file.
+// - Antigravity (agy): the same slot per login for antigravity-oauth-token, swapping the live file.
 // - Grok: the same slot per login for auth.json (GROK_HOME during `grok login`), swapping
 //   ~/.grok/auth.json so Grok chats and terminals use the chosen OAuth login.
 // Odin starts a fresh CLI process per chat turn, so switching the active account moves every open
@@ -24,13 +24,13 @@ import "core:strings"
 // (logins/<agent>/<id>, 0700). Credentials are never read into responses, logs or argv. Tests set
 // `Accounts_Store.home` to a scratch HOME.
 
-// Every agent whose logins Diri can keep and switch. Claude Code, Codex and Gemini grow a native
+// Every agent whose logins Diri can keep and switch. Claude Code, Codex and Antigravity grow a native
 // provider here; Grok is an ACP agent in Diri's chat catalog, but its CLI's OAuth login is the
 // same auth.json-per-home shape, so Accounts can keep several Grok logins too.
 Account_Provider :: enum {
 	Claude,
 	Codex,
-	Gemini,
+	Antigravity,
 	Grok,
 }
 
@@ -38,7 +38,7 @@ account_provider_name :: proc(p: Account_Provider) -> string {
 	switch p {
 	case .Claude: return "claude"
 	case .Codex:  return "codex"
-	case .Gemini: return "gemini"
+	case .Antigravity: return "gemini" // stable key for accounts.json and login slots
 	case .Grok:   return "grok"
 	}
 	return "claude"
@@ -48,7 +48,7 @@ account_provider_from :: proc(s: string) -> (Account_Provider, bool) {
 	switch s {
 	case "claude": return .Claude, true
 	case "codex":  return .Codex, true
-	case "gemini": return .Gemini, true
+	case "gemini": return .Antigravity, true
 	case "grok":   return .Grok, true
 	}
 	return .Claude, false
@@ -59,7 +59,7 @@ account_provider_from_agent :: proc(p: Agent_Provider) -> (Account_Provider, boo
 	#partial switch p {
 	case .Claude: return .Claude, true
 	case .Codex:  return .Codex, true
-	case .Gemini: return .Gemini, true
+	case .Antigravity: return .Antigravity, true
 	}
 	return .Claude, false
 }
@@ -70,7 +70,7 @@ account_provider_to_agent :: proc(p: Account_Provider) -> (Agent_Provider, bool)
 	#partial switch p {
 	case .Claude: return .Claude, true
 	case .Codex:  return .Codex, true
-	case .Gemini: return .Gemini, true
+	case .Antigravity: return .Antigravity, true
 	}
 	return .Acp, false
 }
@@ -231,7 +231,7 @@ accounts_claude_email :: proc(path: string) -> (email: string, signed_in: bool) 
 	return json_obj_str(oo, "emailAddress", ""), true
 }
 
-// Gemini (agy) antigravity-oauth-token: the email its ID token names (not secret).
+// Antigravity (agy) antigravity-oauth-token: the email its ID token names (not secret).
 accounts_gemini_email :: proc(data: []u8) -> string {
 	val, err := json.parse(data, allocator = context.temp_allocator)
 	if err != .None do return ""
@@ -240,7 +240,7 @@ accounts_gemini_email :: proc(data: []u8) -> string {
 	return json_obj_str(root, "id_token_email", "")
 }
 
-// Reads a Gemini account slot's token file, promoting one written by `env HOME=<slot> agy login`.
+// Reads an Antigravity account slot's token file, promoting one written by `env HOME=<slot> agy login`.
 accounts_gemini_slot_token :: proc(s: ^Accounts_Store, a: ^Account) -> ([]u8, bool) {
 	dir := accounts_slot_dir(s, a)
 	direct := fmt.tprintf("%s/antigravity-oauth-token", dir)
@@ -317,7 +317,7 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 					changed = true
 				}
 			}
-		case .Gemini:
+		case .Antigravity:
 			if data, ok := accounts_gemini_slot_token(s, &a); ok {
 				em := accounts_gemini_email(data)
 				has = true
@@ -572,7 +572,7 @@ accounts_signin_text :: proc(p: Account_Provider, dir: string, shell := SIGNIN_S
 	#partial switch p {
 	case .Claude: vars, login = {"CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CONFIG_DIR"}, "claude auth login"
 	case .Codex:  vars, login = {"CODEX_HOME", ""}, "codex login"
-	case .Gemini: vars, login = {"HOME", shell == .PowerShell ? "USERPROFILE" : ""}, "agy login" // agy is a Go program: on Windows its home is USERPROFILE
+	case .Antigravity: vars, login = {"HOME", shell == .PowerShell ? "USERPROFILE" : ""}, "agy login" // agy is a Go program: on Windows its home is USERPROFILE
 	case .Grok:   vars, login = {"GROK_HOME", ""}, "grok login"
 	case: return ""
 	}
@@ -616,14 +616,14 @@ accounts_add :: proc(s: ^Accounts_Store, p: Account_Provider) -> (id: string, cm
 					replace_str(&s.active[.Codex], cur.id)
 				}
 			}
-		case .Gemini:
+		case .Antigravity:
 			// Keep the login agy uses now in a slot of its own.
 			if data, rok := acc_read_regular(fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)); rok {
-				cur := acc_new(s, .Gemini, "Gemini account")
+				cur := acc_new(s, .Antigravity, "Antigravity account")
 				dir := accounts_slot_dir(s, cur)
 				acc_mkdirs(dir)
 				if acc_write_private(fmt.tprintf("%s/antigravity-oauth-token", dir), data) {
-					replace_str(&s.active[.Gemini], cur.id)
+					replace_str(&s.active[.Antigravity], cur.id)
 				}
 			}
 		case .Grok:
@@ -643,7 +643,7 @@ accounts_add :: proc(s: ^Accounts_Store, p: Account_Provider) -> (id: string, cm
 	#partial switch p {
 	case .Claude: label = fmt.tprintf("Claude account %d", n)
 	case .Codex:  label = fmt.tprintf("Codex account %d", n)
-	case .Gemini: label = fmt.tprintf("Gemini account %d", n)
+	case .Antigravity: label = fmt.tprintf("Antigravity account %d", n)
 	case .Grok:   label = fmt.tprintf("Grok account %d", n)
 	}
 	a := acc_new(s, p, label)
@@ -714,11 +714,11 @@ accounts_activate :: proc(s: ^Accounts_Store, to: ^Account) -> bool {
 			_ = acc_write_private(fmt.tprintf("%s/previous-auth.json", bdir), cur_data)
 		}
 		if !acc_write_private(live, src) do return false
-	} else if p == .Gemini {
+	} else if p == .Antigravity {
 		home := accounts_home(s)
 		live := fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home)
 		cur_data, have_cur := acc_read_regular(live)
-		if from := accounts_find(s, s.active[.Gemini]); from != nil && from.id != to.id && have_cur {
+		if from := accounts_find(s, s.active[.Antigravity]); from != nil && from.id != to.id && have_cur {
 			em := accounts_gemini_email(cur_data)
 			if len(from.ident) == 0 || em == from.ident {
 				dir := accounts_own_slot_dir(s, from)

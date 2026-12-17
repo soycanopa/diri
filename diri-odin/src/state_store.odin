@@ -10,7 +10,7 @@ import "core:testing"
 Agent_Provider :: enum {
 	Claude,
 	Codex,
-	Gemini,
+	Antigravity, // `agy` (Antigravity CLI); its stored/wire id stays "gemini" for compatibility
 	Acp, // any Agent Client Protocol agent (acp_driver.odin); the agent is in the model ID
 }
 
@@ -19,7 +19,7 @@ Model_Spec :: struct {
 	label:    string,
 	short:    string,
 	provider: Agent_Provider,
-	logo_id:  i32, // 0=Claude, 1=Codex, 3=Gemini
+	logo_id:  i32, // 0=Claude, 1=Codex, 3=Antigravity
 	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
 	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
@@ -41,7 +41,7 @@ provider_name :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return "claude"
 	case .Codex:  return "codex"
-	case .Gemini: return "gemini"
+	case .Antigravity: return "gemini" // stable storage/protocol id (Diri 1.0, remote hosts, phone)
 	case .Acp:    return "acp"
 	}
 	return "claude"
@@ -261,7 +261,7 @@ Store_Thread :: struct {
 	archived:                bool,
 	named:                   bool, // the person chose the title (session_rename.odin): nothing else changes it
 	last_error:              string,
-	gemini_retrying:         bool, // waiting for Gemini to resume
+	gemini_retrying:         bool, // waiting for Antigravity to resume
 	updated_at:              i64,
 	parent_synced_msg_count: int,
 	// Reactive Event Engine routing & provenance taint state

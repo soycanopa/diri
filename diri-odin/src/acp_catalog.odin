@@ -7,7 +7,7 @@ package diri
 // (cdn.agentclientprotocol.com/registry/v1/latest/registry.json, read 2026-12-08) plus
 // flags verified live (Grok's --no-auto-update / --no-leader).
 //
-// Claude Code, Codex and Gemini via agy keep their native drivers. Their ACP adapters
+// Claude Code, Codex and Antigravity via agy keep their native drivers. Their ACP adapters
 // (claude-agent-acp, codex-acp) are separate entries that show only when the adapter is installed.
 //
 // Detection only stats files: no process is spawned per probe. The model ID of an agent is

@@ -63,12 +63,12 @@ remote_sessions_label :: proc(loc: Locale, n: int) -> string {
 // Concise summary of a host's account overrides for Settings › Hosts.
 remote_host_accounts_summary :: proc(loc: Locale, s: ^Accounts_Store, host: string) -> string {
 	parts := make([dynamic]string, 0, 3, context.temp_allocator)
-	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+	for p in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
 		aid := accounts_host_get(s, host, p)
 		if len(aid) == 0 do continue
 		pname := "Claude"
 		if p == .Codex do pname = "Codex"
-		else if p == .Gemini do pname = "Gemini"
+		else if p == .Antigravity do pname = "Antigravity"
 		if aid == HOST_ACCOUNT_OWN {
 			append(&parts, fmt.tprintf("%s: %s", pname, rtr(loc, .Acc_Host_Short)))
 		} else if a := accounts_find(s, aid); a != nil {
@@ -206,7 +206,7 @@ remote_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th: 
 		draw_text_ellipsized(dl, rtr(loc, .Remove), x + 16, g_rset.item_r, w - 24, 13.0, rgba_hex(0xEF4444), .Regular)
 	}
 
-	// Accounts popover: assign Claude, Codex, and Gemini logins for this host.
+	// Accounts popover: assign Claude, Codex, and Antigravity logins for this host.
 	if g_rset.acc_open {
 		remote_settings_draw_acc_menu(dl, app, pane_r, th, mx, my, is_top)
 	}
@@ -223,7 +223,7 @@ remote_settings_draw_acc_menu :: proc(dl: ^Draw_List, app: ^App_State, pane_r: R
 	ITEM_H :: f32(26)
 	SEP_H :: f32(7)
 	PAD :: f32(6)
-	provs := [3]Agent_Provider{.Claude, .Codex, .Gemini}
+	provs := [3]Agent_Provider{.Claude, .Codex, .Antigravity}
 
 	// Measure total height and width.
 	w: f32 = 244
@@ -263,7 +263,7 @@ remote_settings_draw_acc_menu :: proc(dl: ^Draw_List, app: ^App_State, pane_r: R
 		}
 		p_lbl: Acc_Str = .Claude
 		if p == .Codex do p_lbl = .Codex
-		else if p == .Gemini do p_lbl = .Gemini
+		else if p == .Antigravity do p_lbl = .Antigravity
 		draw_text_ellipsized(dl, atr(loc, p_lbl), x + 14, Rect{x + 14, iy, w - 28, SEC_H}, w - 28, 11.0, th.text_muted, .Medium)
 		iy += SEC_H
 

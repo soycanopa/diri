@@ -534,7 +534,7 @@ test_gemini_history_index :: proc(t: ^testing.T) {
 	ls := history_load_transcript_rows(db, nil, nil, &rows, virtual.arena_allocator(&arena))
 	testing.expect_value(t, ls.by_source[SRC_GEMINI_HISTORY], 2)
 	for &r in rows {
-		testing.expect_value(t, r.agent, Tui_Agent_Kind.Gemini)
+		testing.expect_value(t, r.agent, Tui_Agent_Kind.Antigravity)
 		if r.sid == "fecce7d9-7f09-4595-b783-efc2233a5e36" {
 			testing.expect(t, strings.contains(r.prompt, "computer use agent"), r.prompt)
 			testing.expect_value(t, r.cwd, "/Users/x/fun/dirijor")

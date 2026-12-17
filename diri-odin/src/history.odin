@@ -119,7 +119,7 @@ history_agent_for_source :: proc(source: int) -> Tui_Agent_Kind {
 	switch source {
 	case SRC_CLAUDE, SRC_CLAUDE_HISTORY: return .Claude
 	case SRC_CODEX, SRC_CODEX_HISTORY:   return .Codex
-	case SRC_GEMINI_HISTORY:             return .Gemini
+	case SRC_GEMINI_HISTORY:             return .Antigravity
 	case SRC_OPENCODE:                   return .OpenCode
 	}
 	return .Shell
@@ -226,7 +226,7 @@ history_provider_agent :: proc(p: Agent_Provider) -> Tui_Agent_Kind {
 	switch p {
 	case .Claude: return .Claude
 	case .Codex:  return .Codex
-	case .Gemini: return .Gemini
+	case .Antigravity: return .Antigravity
 	case .Acp:    return .Generic
 	}
 	return .Claude
@@ -249,7 +249,7 @@ history_thread_agent :: proc(th: ^Store_Thread) -> Tui_Agent_Kind {
 	switch th.last_provider {
 	case "claude": return .Claude
 	case "codex":  return .Codex
-	case "gemini": return .Gemini
+	case "gemini": return .Antigravity
 	}
 	if len(th.model_id) > 0 do return history_provider_agent(model_spec_by_id(th.model_id).provider)
 	return .Shell
@@ -269,7 +269,7 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 		r.key = strings.clone(th.id, allocator)
 		sid := th.claude_sid
 		if r.agent == .Codex && len(th.codex_sid) > 0 do sid = th.codex_sid
-		if r.agent == .Gemini && len(th.gemini_sid) > 0 do sid = th.gemini_sid
+		if r.agent == .Antigravity && len(th.gemini_sid) > 0 do sid = th.gemini_sid
 		if len(th.acp_sid) > 0 && (r.agent == .OpenCode || r.agent == .Generic || strings.has_prefix(th.model_id, ACP_MODEL_PREFIX)) do sid = th.acp_sid
 		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : (len(th.gemini_sid) > 0 ? th.gemini_sid : th.acp_sid)
 		r.sid = strings.clone(sid, allocator)

@@ -17,7 +17,7 @@ Accounts_Page :: struct {
 	id_len:    [ACC_ROWS_MAX]int,
 	use_r:     [ACC_ROWS_MAX]Rect,
 	remove_r:  [ACC_ROWS_MAX]Rect,
-	add_r:     [4]Rect, // Claude, Codex, Gemini, Grok
+	add_r:     [4]Rect, // Claude, Codex, Antigravity, Grok
 	rotate_r:  Rect,
 	drawn_at:  time.Tick,
 	asked_at:  time.Tick,
@@ -34,11 +34,11 @@ Acc_Str :: enum u8 {
 	Tip_Rotate,
 	Add_Claude,
 	Add_Codex,
-	Add_Gemini,
+	Add_Antigravity,
 	Add_Grok,
 	Claude,
 	Codex,
-	Gemini,
+	Antigravity,
 	Grok,
 	In_Use,
 	On_Hosts,
@@ -57,11 +57,11 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Tip_Rotate    = "A session that hits its usage limit continues on the next account that has room",
 		.Add_Claude    = "Add Claude Code account",
 		.Add_Codex     = "Add Codex account",
-		.Add_Gemini    = "Add Gemini account",
+		.Add_Antigravity = "Add Antigravity account",
 		.Add_Grok      = "Add Grok account",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
-		.Gemini        = "Gemini",
+		.Antigravity   = "Antigravity",
 		.Grok          = "Grok",
 		.In_Use        = "In use",
 		.On_Hosts      = "On %s",
@@ -78,11 +78,11 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Tip_Rotate    = "Una sesión que llega a su límite de uso sigue en la siguiente cuenta con margen",
 		.Add_Claude    = "Añadir cuenta de Claude Code",
 		.Add_Codex     = "Añadir cuenta de Codex",
-		.Add_Gemini    = "Añadir cuenta de Gemini",
+		.Add_Antigravity = "Añadir cuenta de Antigravity",
 		.Add_Grok      = "Añadir cuenta de Grok",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
-		.Gemini        = "Gemini",
+		.Antigravity   = "Antigravity",
 		.Grok          = "Grok",
 		.In_Use        = "En uso",
 		.On_Hosts      = "En %s",
@@ -99,11 +99,11 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Tip_Rotate    = "达到用量上限的会话会在下一个有余量的账户上继续",
 		.Add_Claude    = "添加 Claude Code 账户",
 		.Add_Codex     = "添加 Codex 账户",
-		.Add_Gemini    = "添加 Gemini 账户",
+		.Add_Antigravity = "添加 Antigravity 账户",
 		.Add_Grok      = "添加 Grok 账户",
 		.Claude        = "Claude Code",
 		.Codex         = "Codex",
-		.Gemini        = "Gemini",
+		.Antigravity   = "Antigravity",
 		.Grok          = "Grok",
 		.In_Use        = "使用中",
 		.On_Hosts      = "用于 %s",
@@ -124,7 +124,7 @@ account_provider_logo :: proc(p: Account_Provider) -> i32 {
 	switch p {
 	case .Claude: return 0
 	case .Codex:  return 1
-	case .Gemini: return 3
+	case .Antigravity: return 3
 	case .Grok:   return 15
 	}
 	return -1
@@ -169,8 +169,8 @@ accounts_row_status :: proc(loc: Locale, s: ^Accounts_Store, a: ^Account, active
 // Empty Accounts: four centered provider cards, each with its brand icon, to add the first login.
 @(private = "file")
 acc_draw_cards :: proc(dl: ^Draw_List, loc: Locale, pane_r: Rect, th: ^Theme, mx, my: f32, is_top: bool) {
-	provs := [4]Account_Provider{.Claude, .Codex, .Gemini, .Grok}
-	names := [4]Acc_Str{.Claude, .Codex, .Gemini, .Grok}
+	provs := [4]Account_Provider{.Claude, .Codex, .Antigravity, .Grok}
+	names := [4]Acc_Str{.Claude, .Codex, .Antigravity, .Grok}
 	CARD_H :: f32(128.0)
 	GAP :: f32(14.0)
 	pw := max(260.0, pane_r.w - 56.0)
@@ -228,7 +228,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 
 	y := pane_r.y + 62
 	g_accp.rotate_r = {}
-	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Gemini) >= 2 || accounts_count(s, .Grok) >= 2 {
+	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Antigravity) >= 2 || accounts_count(s, .Grok) >= 2 {
 		rt := atr(loc, .Rotate)
 		t_r := Rect{px, y + 5, min(pw - 60, measure_text(rt, 13.5, .Regular) + 4), 20}
 		draw_text_ellipsized(dl, rt, px, t_r, pw - 60, 13.5, th.text, .Regular)
@@ -242,11 +242,11 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	g_accp.count = 0
-	for p in ([4]Account_Provider{.Claude, .Codex, .Gemini, .Grok}) {
+	for p in ([4]Account_Provider{.Claude, .Codex, .Antigravity, .Grok}) {
 		if accounts_count(s, p) == 0 do continue
 		p_lbl: Acc_Str = .Claude
 		if p == .Codex do p_lbl = .Codex
-		else if p == .Gemini do p_lbl = .Gemini
+		else if p == .Antigravity do p_lbl = .Antigravity
 		else if p == .Grok do p_lbl = .Grok
 		draw_text_ellipsized(dl, atr(loc, p_lbl), px, Rect{px, y, pw, 20}, pw, 12.0, th.text_muted, .Regular)
 		y += 24
@@ -306,8 +306,8 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	// One add button per agent, with its brand icon, centered and wrapping cleanly when narrow.
-	add_ids := [4]Acc_Str{.Add_Claude, .Add_Codex, .Add_Gemini, .Add_Grok}
-	add_provs := [4]Account_Provider{.Claude, .Codex, .Gemini, .Grok}
+	add_ids := [4]Acc_Str{.Add_Claude, .Add_Codex, .Add_Antigravity, .Add_Grok}
+	add_provs := [4]Account_Provider{.Claude, .Codex, .Antigravity, .Grok}
 	ADD_PAD :: f32(10.0)
 	ADD_LOGO :: f32(14.0)
 	ADD_GAP :: f32(6.0)
@@ -388,7 +388,7 @@ accounts_settings_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		accounts_client_rotate(&app.client, s.rotate)
 		return true
 	}
-	add_provs := [4]Account_Provider{.Claude, .Codex, .Gemini, .Grok}
+	add_provs := [4]Account_Provider{.Claude, .Codex, .Antigravity, .Grok}
 	for k in 0 ..< 4 {
 		if rect_contains(g_accp.add_r[k], x, y) {
 			accounts_client_add(&app.client, add_provs[k])

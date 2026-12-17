@@ -120,7 +120,7 @@ tui_render :: proc(t: ^TUI_State) {
 		}
 	} else {
 		append(&chat_lines, "\x1b[2m  Start a new conversation below.\x1b[0m")
-		append(&chat_lines, "\x1b[2m  Press Tab anytime to switch Claude / Codex / Gemini mid-thread.\x1b[0m")
+		append(&chat_lines, "\x1b[2m  Press Tab anytime to switch Claude / Codex / Antigravity mid-thread.\x1b[0m")
 		append(&chat_lines, "\x1b[2m  Quitting Diri GUI or TUI leaves the daemon & running agents alive.\x1b[0m")
 	}
 

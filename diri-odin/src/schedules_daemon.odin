@@ -1329,7 +1329,7 @@ sched_import_model :: proc(d: ^Daemon, agent: string) -> (string, bool) {
 	switch agent {
 	case "claude": prov = .Claude
 	case "codex":  prov = .Codex
-	case "gemini": prov = .Gemini
+	case "gemini", "antigravity", "agy": prov = .Antigravity
 	case:          known = false
 	}
 	if known {

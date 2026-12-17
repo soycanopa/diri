@@ -859,7 +859,7 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 		if th.id == tid do return th.id
 		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.acp_sid == sid) do return th.id
 	}
-	prov: Agent_Provider = provider == "codex" ? .Codex : (provider == "gemini" ? .Gemini : (provider == "opencode" ? .Acp : .Claude))
+	prov: Agent_Provider = provider == "codex" ? .Codex : ((provider == "gemini" || provider == "antigravity") ? .Antigravity : (provider == "opencode" ? .Acp : .Claude))
 
 	// Project: merge by path like import_onboarding, so existing threads keep their group.
 	gidx := -1
@@ -899,7 +899,7 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 	}
 
 	title := strings.trim_space(title_in)
-	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Gemini ? "Gemini session" : (provider == "opencode" ? "OpenCode session" : "Codex session"))
+	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Antigravity ? "Antigravity session" : (provider == "opencode" ? "OpenCode session" : "Codex session"))
 	th := Store_Thread{
 		id         = strings.clone(tid),
 		kind       = strings.clone("chat"),
@@ -913,7 +913,7 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 		th.last_provider = strings.clone(provider_name(prov))
 		if prov == .Claude {
 			th.claude_sid = strings.clone(sid)
-		} else if prov == .Gemini {
+		} else if prov == .Antigravity {
 			th.gemini_sid = strings.clone(sid)
 		} else if provider == "opencode" {
 			th.acp_agent = strings.clone("acp:opencode")

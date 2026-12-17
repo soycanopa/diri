@@ -57,7 +57,7 @@ test_perm_mode_mapping :: proc(t: ^testing.T) {
 		testing.expect(t, appr_argv_has(build_provider_argv(cx, "sid-1", "hi", context.temp_allocator, nil, nil, false, c.m), "-c", c.v), "resume too")
 	}
 
-	ag: Model_Spec = {id = "gemini-x", provider = .Gemini}
+	ag: Model_Spec = {id = "gemini-x", provider = .Antigravity}
 	testing.expect(t, appr_argv_has(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Auto_Edit), "--mode", "accept-edits"))
 	testing.expect(t, appr_argv_has(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Plan), "--mode", "plan"))
 	testing.expect(t, appr_argv_has(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Ask), "--mode", "plan"))
@@ -66,7 +66,7 @@ test_perm_mode_mapping :: proc(t: ^testing.T) {
 	// Support table: Claude, Gemini (over ACP) and Codex (app-server) can stop to ask.
 	testing.expect(t, perm_mode_supported(.Claude, .Ask))
 	testing.expect(t, perm_mode_supported(.Codex, .Ask))
-	testing.expect(t, perm_mode_supported(.Gemini, .Ask))
+	testing.expect(t, perm_mode_supported(.Antigravity, .Ask))
 	testing.expect_value(t, perm_mode_effective(.Codex, .Ask), Perm_Mode.Ask)
 	testing.expect_value(t, perm_mode_effective(.Claude, .Unset), PERM_MODE_DEFAULT)
 	for m in Perm_Mode do if m != .Unset do testing.expect_value(t, perm_mode_parse(perm_mode_wire(m)), m)

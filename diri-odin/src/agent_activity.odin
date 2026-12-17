@@ -247,7 +247,7 @@ activity_from_steps :: proc(provider: Agent_Provider, steps: []string, loc: Loca
 	case .Codex:
 		// Codex free-text steps are reasoning summaries.
 		return .Thinking, tr(loc, .Activity_Thinking)
-	case .Gemini:
+	case .Antigravity:
 		// Raw agy step types; not meaningful to show.
 		return .Working, tr(loc, .Activity_Working)
 	case .Acp:
@@ -368,10 +368,10 @@ test_agent_activity_step_labels :: proc(t: ^testing.T) {
 		{.Claude, {"Fetch odin-lang.org"}, .Web, "Fetching odin-lang.org"},
 		{.Claude, {"Updated plan"}, .Tool, "Updating the plan"},
 		{.Claude, {"Dirijor · spawn agent"}, .Tool, "Dirijor · spawn agent"},
-		{.Gemini, {"Using read_file"}, .Tool, "Using read_file"},
+		{.Antigravity, {"Using read_file"}, .Tool, "Using read_file"},
 		{.Claude, {"Install dependencies"}, .Tool, "Install dependencies"},
 		{.Codex, {"**Inspecting the sidebar code**"}, .Thinking, "Thinking"},
-		{.Gemini, {"PLANNER_RESPONSE"}, .Working, "Working"},
+		{.Antigravity, {"PLANNER_RESPONSE"}, .Working, "Working"},
 	}
 	for c in cases {
 		kind, label := activity_derive(c.provider, c.steps, "", .Step, .EN, buf[:])

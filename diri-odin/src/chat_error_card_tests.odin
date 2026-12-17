@@ -104,7 +104,7 @@ test_chat_error_needs_setup :: proc(t: ^testing.T) {
 		{"Agent exited with code 127", .Claude},
 		{"Failed to launch Claude Opus 5.5 CLI", .Claude},
 		{CE_MISSING, .Codex},
-		{"Install the Antigravity CLI (agy) to chat with Gemini.", .Gemini},
+		{"Install the Antigravity CLI (agy) to chat with Antigravity.", .Antigravity},
 		{"MCP server linear failed to start\nInvalid API key · Please run /login", .Claude}, // its own line
 	}
 	for c in yes do testing.expectf(t, chat_error_needs_setup(c.s, c.p), "setup: %s", c.s)

@@ -107,7 +107,7 @@ Acp_Run :: struct {
 	mcp_sock:       string,
 	mcp_cua:        string, // cua binary offered as diri-computer-use ("" = not installed)
 	mcp_shared:     string, // `,{…}` entries for Diri's shared MCP servers (mcpx_acp_entries); not handed off, it holds a token
-	provider:       Agent_Provider, // .Acp, or .Gemini for `agy acp` (gemini_acp.odin)
+	provider:       Agent_Provider, // .Acp, or .Antigravity for `agy acp` (gemini_acp.odin)
 	set_model:      string, // sent as session/set_model before the prompt ("" = none)
 	model_way:      Acp_Model_Way,
 	model_option:   string, // .Config: the option set_model goes to
@@ -185,10 +185,10 @@ acp_parse_thread_json :: proc(tobj: json.Object, th: ^Store_Thread) {
 // cannot be loaded ("" = same as the normal prompt).
 acp_launch_prepare :: proc(th: ^Store_Thread, spec: Model_Spec, prompt: string, attachments: []string) -> string {
 	if spec.provider == .Codex do return codex_server_launch_prepare(th, spec, prompt, attachments) // codex_server.odin
-	if spec.provider == .Gemini && len(th.host) == 0 && len(th.gemini_sid) > 0 { // gemini_acp.odin
+	if spec.provider == .Antigravity && len(th.host) == 0 && len(th.gemini_sid) > 0 { // gemini_acp.odin
 		saved := th.gemini_sid
 		th.gemini_sid = ""
-		fresh := build_effective_prompt(th, .Gemini, prompt, context.temp_allocator, attachments)
+		fresh := build_effective_prompt(th, .Antigravity, prompt, context.temp_allocator, attachments)
 		th.gemini_sid = saved
 		return fresh
 	}
@@ -300,7 +300,7 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 		strings.write_string(&sb, `,"args":["mcp"],"env":[{"name":"CUA_DRIVER_EMBEDDED","value":"1"},{"name":"CUA_DRIVER_RS_TELEMETRY_ENABLED","value":"0"},{"name":"CUA_DRIVER_HOST_BUNDLE_ID","value":`)
 		json_write_str(&sb, CUA_HOST_BUNDLE_ID)
 		strings.write_string(&sb, "}")
-		agent_lbl := r.provider == .Gemini ? "Gemini" : "Agent"
+		agent_lbl := r.provider == .Antigravity ? "Antigravity" : "Agent"
 		fast_exec := model_is_fast_executor(len(r.set_model) > 0 ? r.set_model : r.agent)
 		cua_pairs := [5][2]string{
 			{"DIRI_SESSION_ID", thread_id},
@@ -317,7 +317,7 @@ acp_mcp_servers :: proc(r: ^Acp_Run, thread_id: string) -> string {
 			json_write_str(&sb, cp[1])
 			strings.write_string(&sb, "}")
 		}
-		if r.provider == .Gemini {
+		if r.provider == .Antigravity {
 			strings.write_string(&sb, `,{"name":"` + CUA_TINT_ENV + `","value":`)
 			json_write_str(&sb, cua_tint_for_agent(.Agy))
 			strings.write_string(&sb, "}")
@@ -337,7 +337,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	r := new(Acp_Run)
 	job.acp = r
 	r.thought_step = -1
-	r.provider = job.provider == .Gemini ? .Gemini : .Acp
+	r.provider = job.provider == .Antigravity ? .Antigravity : .Acp
 	agent, want := acp_model_split(job.model_id)
 	r.agent = strings.clone(agent)
 	if r.provider == .Acp {
@@ -350,7 +350,7 @@ acp_job_begin :: proc(d: ^Daemon, job: ^Daemon_Job, prompt, fresh_prompt, cwd: s
 	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
 		th := &d.state.threads[tidx]
 		job.live.suggest = prompt_suggestion_enabled(d, th)
-		if r.provider == .Gemini {
+		if r.provider == .Antigravity {
 			r.load_sid = strings.clone(th.gemini_sid) // also the ids `agy -p` wrote
 		} else if th.acp_agent == agent {
 			r.load_sid = strings.clone(th.acp_sid)
@@ -568,7 +568,7 @@ acp_fail :: proc(job: ^Daemon_Job, msg: string) {
 
 @(private = "file")
 acp_agent_name :: proc(r: ^Acp_Run) -> string {
-	if r.provider == .Gemini do return "Gemini"
+	if r.provider == .Antigravity do return "Antigravity"
 	return acp_label_for_model(r.agent)
 }
 
@@ -607,7 +607,7 @@ gemini_model_replied :: proc(d: ^Daemon, r: ^Acp_Run, th: ^Store_Thread) {
 // without replaying the user's request, attachments or previously executed tools.
 gemini_try_continue :: proc(d: ^Daemon, job: ^Daemon_Job, th: ^Store_Thread) -> bool {
 	r := job.acp
-	if r.provider != .Gemini || !r.can_continue || !r.model_replied || r.continued ||
+	if r.provider != .Antigravity || !r.can_continue || !r.model_replied || r.continued ||
 	   !gemini_model_missing(r.error) || !acp_takes_input(job) || job.stopped_by_user ||
 	   r.killed || len(r.perms) > 0 {
 		return false
@@ -638,7 +638,7 @@ acp_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object)
 			acp_fail(job, fmt.tprintf("%s needs a newer version of Diri (protocol %d).", acp_agent_name(r), v))
 			return
 		}
-		if info, ok := acp_obj(res, "agentInfo"); ok && r.provider == .Gemini {
+		if info, ok := acp_obj(res, "agentInfo"); ok && r.provider == .Antigravity {
 			r.can_continue = semver_compare(json_obj_str(info, "version", ""), "1.5.0") >= 0
 		}
 		if caps, ok := acp_obj(res, "agentCapabilities"); ok do r.can_load = json_obj_bool(caps, "loadSession", false)
@@ -1012,7 +1012,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 		if len(txt) == 0 do return
 		// agy reports a failed model call (quota, 429, network) as a message chunk, then ends the
 		// turn normally: it is the turn's error, not reply text (limits see it in last_error).
-		if r.provider == .Gemini {
+		if r.provider == .Antigravity {
 			// Newer agy also sends the status directly as a standalone warning.
 			if warning := strings.trim_space(txt); strings.has_prefix(warning, "⚠") {
 				detail := strings.trim_space(strings.trim_prefix(strings.trim_prefix(warning, "⚠"), "\uFE0F"))
@@ -1026,7 +1026,7 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 				return
 			}
 		}
-		if r.provider == .Gemini && !r.model_replied && len(strings.trim_space(txt)) > 0 do gemini_model_replied(d, r, th)
+		if r.provider == .Antigravity && !r.model_replied && len(strings.trim_space(txt)) > 0 do gemini_model_replied(d, r, th)
 		job.got_text_delta = true
 		delta := txt
 		if job.need_para_break && len(msg.text) > 0 && msg.text[len(msg.text) - 1] != '\n' && txt[0] != '\n' {
@@ -1065,11 +1065,11 @@ acp_on_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object, line: stri
 	case "tool_call", "tool_call_update":
 		id := json_obj_str(upd, "toolCallId", "")
 		if len(id) == 0 do return
-		if r.provider == .Gemini && kind == "tool_call" do gemini_model_replied(d, r, th)
+		if r.provider == .Antigravity && kind == "tool_call" do gemini_model_replied(d, r, th)
 		t := acp_tool_find(r, id)
 		acp_tool_merge(t, upd)
 		is_sub := t.kind == "subagent" || t.mcp_tool == "invoke_subagent" || strings.contains(t.title, "invoke_subagent")
-		if r.provider == .Gemini && is_sub do r.spawned = true
+		if r.provider == .Antigravity && is_sub do r.spawned = true
 		job.had_tool_steps = true
 		if len(msg.text) > 0 do daemon_demote_text_into_steps(d, th, job, msg)
 		if is_sub {
@@ -1401,8 +1401,8 @@ acp_job_before_finish :: proc(d: ^Daemon, job: ^Daemon_Job) {
 			if !shown do th.last_error = strings.clone(tool_denied_line(acp_agent_name(r)))
 		}
 		return
-	case job.exit_code == 127 && r.provider == .Gemini:
-		msg = "Install the Antigravity CLI (agy) to chat with Gemini."
+	case job.exit_code == 127 && r.provider == .Antigravity:
+		msg = "Install the Antigravity CLI (agy) to chat with Antigravity."
 	case job.exit_code == 127:
 		m, ok := acp_manifest_for_model(r.agent)
 		msg = !ok ? "This agent is not installed." : len(m.install) == 0 ? fmt.tprintf("Diri can't find %s on this computer.", m.name) : fmt.tprintf("%s is not installed. Install it with: %s", m.name, m.install)
@@ -1429,7 +1429,7 @@ acp_handoff_write :: proc(sb: ^strings.Builder, j: ^Daemon_Job) {
 		{"agent", r.agent}, {"cwd", r.cwd}, {"session_id", r.session_id}, {"load_sid", r.load_sid}, {"prompt", r.prompt},
 		{"fresh_prompt", r.fresh_prompt}, {"stop_reason", r.stop_reason}, {"error", r.error}, {"mcp_exe", r.mcp_exe}, {"mcp_sock", r.mcp_sock},
 		{"mcp_cua", r.mcp_cua}, {"set_model", r.set_model}, {"model_option", r.model_option}, {"set_mode", r.set_mode}, {"says", r.says},
-		{"provider", r.provider == .Gemini ? "gemini" : "acp"},
+		{"provider", r.provider == .Antigravity ? "gemini" : "acp"},
 	}
 	for p in kv {
 		fmt.sbprintf(sb, `,"%s":`, p[0])
@@ -1479,7 +1479,7 @@ acp_handoff_read :: proc(o: json.Object, j: ^Daemon_Job) {
 	j.acp = r
 	r.thought_step = -1
 	r.phase = Acp_Phase(clamp(json_obj_int(a, "phase", 0), 0, int(max(Acp_Phase))))
-	r.provider = json_obj_str(a, "provider", "") == "gemini" ? .Gemini : .Acp
+	r.provider = json_obj_str(a, "provider", "") == "gemini" ? .Antigravity : .Acp
 	r.set_model = strings.clone(json_obj_str(a, "set_model", ""))
 	r.set_mode = strings.clone(json_obj_str(a, "set_mode", ""))
 	r.model_option = strings.clone(json_obj_str(a, "model_option", ""))

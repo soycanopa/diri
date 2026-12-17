@@ -603,7 +603,7 @@ acp_model_resolve :: proc(query: string, allocator := context.temp_allocator) ->
 	// The maker's name in front of a model Diri knows by itself.
 	prov: Agent_Provider
 	switch strings.to_lower(head, context.temp_allocator) {
-	case "google", "gemini", "antigravity", "agy": prov = .Gemini
+	case "google", "gemini", "antigravity", "agy": prov = .Antigravity
 	case "anthropic", "claude":                    prov = .Claude
 	case "openai", "codex":                        prov = .Codex
 	case: return "", false

@@ -11,7 +11,7 @@ package diri
 //     no interactive canUseTool callback, so a denial is the only permission signal it surfaces.
 //   Codex `exec --json`: item.started/updated/completed with item.type == "todo_list"
 //     ({items:[{text,completed}]}). Exec mode never asks for approval, and it emits no plan item.
-//   Gemini (agy): nothing structured yet.
+//   Antigravity (agy): nothing structured yet.
 //
 // The daemon parses each stream line (cheap substring prefilter first), keeps the latest state per
 // thread in memory, and forwards matching lines to clients as {"ev":"agent_event"}; the GUI runs the
@@ -220,7 +220,7 @@ agent_events_line_may_match :: proc(provider: Agent_Provider, line: string) -> b
 			strings.contains(line, "\"AskUserQuestion\"") || strings.contains(line, "\"permission_denials\":[{")
 	case .Codex:
 		return strings.contains(line, "\"todo_list\"")
-	case .Gemini:
+	case .Antigravity:
 		return false
 	case .Acp: // the session/update object itself (acp_driver.odin)
 		return strings.contains(line, "\"plan\"")
@@ -389,7 +389,7 @@ agent_events_parse_obj :: proc(provider: Agent_Provider, obj: json.Object, alloc
 			}
 		}
 		append(&out, ev)
-	case .Gemini:
+	case .Antigravity:
 	case .Acp:
 		// ACP session/update {sessionUpdate:"plan", entries:[{content, priority, status}]}; each plan
 		// update is the whole list. `obj` is the JSON-RPC notification or the update itself.
@@ -620,7 +620,7 @@ agent_events_ingest_wire :: proc(obj: json.Object) -> bool {
 	provider := Agent_Provider.Claude
 	switch json_obj_str(obj, "provider", "") {
 	case "codex":  provider = .Codex
-	case "gemini": provider = .Gemini
+	case "gemini": provider = .Antigravity
 	case "acp":    provider = .Acp
 	}
 	evs := agent_events_parse_obj(provider, raw)

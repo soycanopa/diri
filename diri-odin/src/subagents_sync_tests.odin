@@ -102,9 +102,9 @@ test_codex_and_acp_subagents_emit_records :: proc(t: ^testing.T) {
 	append(&th_acp.messages, Store_Message{from_user = true, text = strings.clone("check")})
 	append(&th_acp.messages, Store_Message{from_user = false, text = strings.clone("")})
 
-	acp_job := Daemon_Job{thread_id = strings.clone("t-acp-sub"), msg_idx = 1, provider = .Gemini, pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1}
+	acp_job := Daemon_Job{thread_id = strings.clone("t-acp-sub"), msg_idx = 1, provider = .Antigravity, pid = -1, stdout_fd = -1, stderr_fd = -1, stdin_fd = -1}
 	acp_job.acp = new(Acp_Run)
-	acp_job.acp.provider = .Gemini
+	acp_job.acp.provider = .Antigravity
 	acp_job.acp.phase = .Prompt
 	acp_job.acp.session_id = strings.clone("acp-s1")
 	acp_job.acp.thought_step = -1

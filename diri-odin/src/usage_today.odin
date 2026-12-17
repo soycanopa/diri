@@ -8,7 +8,7 @@ import "core:strings"
 import "core:testing"
 import "core:time"
 
-// ── Unified Today's Multi-Agent Usage Tracker (Claude, Codex, Gemini, Pi, OpenCode) ─
+// ── Unified Today's Multi-Agent Usage Tracker (Claude, Codex, Antigravity, Pi, OpenCode) ─
 // Mirrors Diri 1.0 `diri-usage` local transcript accounting:
 // - Strictly read-only, mtime-pruned to today's local calendar day (< 2ms scan!)
 // - Exact Claude (id:requestId) & Codex (CodexTotal) deduplication
@@ -17,7 +17,7 @@ import "core:time"
 Usage_Provider :: enum {
 	Claude,
 	Codex,
-	Gemini,
+	Antigravity,
 	Pi,
 	OpenCode,
 }
@@ -80,7 +80,7 @@ usage_provider_name :: proc(p: Usage_Provider) -> string {
 	switch p {
 	case .Claude:   return "Claude Code"
 	case .Codex:    return "Codex"
-	case .Gemini:   return "Gemini"
+	case .Antigravity:   return "Antigravity"
 	case .Pi:       return "Pi"
 	case .OpenCode: return "OpenCode"
 	}
@@ -91,7 +91,7 @@ usage_provider_logo_id :: proc(p: Usage_Provider) -> i32 {
 	switch p {
 	case .Claude:   return 0
 	case .Codex:    return 1
-	case .Gemini:   return 3
+	case .Antigravity:   return 3
 	case .Pi:       return 2
 	case .OpenCode: return 4
 	}
@@ -583,7 +583,7 @@ usage_parse_gemini_json :: proc(content: string, min_unix: i64, out: ^Usage_Buck
 		}
 		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = uncached, cache_read = cached, output = outp + thoughts})
 		if hist != nil {
-			usage_record_history(hist, .Gemini, model, ts_unix, b)
+			usage_record_history(hist, .Antigravity, model, ts_unix, b)
 			if ts_unix >= hist.day_start_unix do usage_bucket_add(out, b)
 		} else {
 			usage_bucket_add(out, b)
@@ -619,7 +619,7 @@ usage_parse_antigravity_jsonl :: proc(content: string, min_unix: i64, out: ^Usag
 		}
 		usage_apply_price(&b, model, Usage_Turn_Tokens{uncached_input = inp, cache_read = cr, output = outp})
 		if hist != nil {
-			usage_record_history(hist, .Gemini, model, ts_unix, b)
+			usage_record_history(hist, .Antigravity, model, ts_unix, b)
 			if ts_unix >= hist.day_start_unix do usage_bucket_add(out, b)
 		} else {
 			usage_bucket_add(out, b)
@@ -809,11 +809,11 @@ usage_scan_antigravity_transcripts :: proc(home: string, min_unix: i64, out: ^Us
 		if serr != nil || st.type != .Regular do continue
 		if time.to_unix_seconds(st.modification_time) < min_unix do continue
 		if budget <= 0 {
-			if hist != nil do hist.files_skipped[.Gemini] += 1
+			if hist != nil do hist.files_skipped[.Antigravity] += 1
 			continue
 		}
 		budget -= 1
-		usage_stream_jsonl_file(tf, min_unix, .Gemini, true, nil, out, hist)
+		usage_stream_jsonl_file(tf, min_unix, .Antigravity, true, nil, out, hist)
 	}
 }
 
@@ -900,14 +900,14 @@ usage_scan_tree :: proc(
 			switch provider {
 			case .Claude, .Codex, .Pi:
 				usage_stream_jsonl_file(fi.fullpath, min_unix, provider, false, seen, out, hist)
-			case .Gemini, .OpenCode:
+			case .Antigravity, .OpenCode:
 				if fi.size > 16 * 1024 * 1024 do continue
 				raw, rerr := os.read_entire_file_from_path(fi.fullpath, context.allocator)
 				if rerr != nil || len(raw) == 0 {
 					delete(raw)
 					continue
 				}
-				if provider == .Gemini {
+				if provider == .Antigravity {
 					usage_parse_gemini_json(string(raw), min_unix, out, hist)
 				} else {
 					usage_parse_opencode_json(string(raw), min_unix, out, hist)
@@ -954,8 +954,8 @@ usage_scan_today_from_home :: proc(s: ^Usage_Today_Summary, home: string, day_st
 
 	// 3. Gemini CLI (~/.gemini/tmp/**/*.json) + Antigravity CLI Gemini transcripts
 	budget := 160
-	usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Gemini, &seen, &s.by_provider[.Gemini], s, &budget, &s.files_skipped[.Gemini])
-	usage_scan_antigravity_transcripts(home, win_start, &s.by_provider[.Gemini], s)
+	usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Antigravity, &seen, &s.by_provider[.Antigravity], s, &budget, &s.files_skipped[.Antigravity])
+	usage_scan_antigravity_transcripts(home, win_start, &s.by_provider[.Antigravity], s)
 
 	// 4. Pi (~/.pi/agent/sessions/**/*.jsonl)
 	budget = 140

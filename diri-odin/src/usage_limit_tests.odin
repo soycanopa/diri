@@ -53,7 +53,7 @@ test_limit_detect_codex_fixture :: proc(t: ^testing.T) {
 @(test)
 test_limit_detect_gemini_fixture :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
-	h, sw := lt_scan(.Gemini, FIXTURE_LIMIT_GEMINI, "")
+	h, sw := lt_scan(.Antigravity, FIXTURE_LIMIT_GEMINI, "")
 	testing.expect(t, h.hit && h.known)
 	testing.expect_value(t, h.resets_at, LT_NOW + 3 * 3600 + 12 * 60 + 6) // 3h12m5.5s, rounded up
 	testing.expect_value(t, sw, 2)
@@ -219,13 +219,13 @@ lt_begin :: proc(name: string) -> (dir: string) {
 	body, _ := strings.replace_all(LT_FAKE_AGY, "@D@", dir, context.temp_allocator)
 	_ = os.write_entire_file(script, body)
 	_ = os.chmod(script, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
-	g_ask_agent_bin_override[.Gemini] = script // no other test fakes Gemini
+	g_ask_agent_bin_override[.Antigravity] = script // no other test fakes Gemini
 	return
 }
 
 @(private = "file")
 lt_end :: proc(dir: string) {
-	g_ask_agent_bin_override[.Gemini] = ""
+	g_ask_agent_bin_override[.Antigravity] = ""
 	os.remove_all(dir)
 	sync.mutex_unlock(&g_lt_mu)
 }

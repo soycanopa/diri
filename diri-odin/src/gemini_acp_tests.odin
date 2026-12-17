@@ -45,13 +45,13 @@ gem_test_cleanup :: proc(d: ^Daemon) {
 	store_state_destroy(&d.state)
 }
 
-// One Gemini turn the way daemon_launch_thread_turn starts it: `agy acp` argv, ACP begin, setup.
+// One Antigravity turn the way daemon_launch_thread_turn starts it: `agy acp` argv, ACP begin, setup.
 @(private = "file")
 gem_test_turn :: proc(t: ^testing.T, d: ^Daemon, agy, prompt: string) {
 	th := &d.state.threads[0]
-	spec := Model_Spec{id = "gemini-4-neon-high", label = "Gemini 4 Neon", provider = .Gemini}
+	spec := Model_Spec{id = "gemini-4-neon-high", label = "Gemini 4 Neon", provider = .Antigravity}
 	fresh := acp_launch_prepare(th, spec, prompt, nil)
-	effective := build_effective_prompt(th, .Gemini, prompt, context.temp_allocator)
+	effective := build_effective_prompt(th, .Antigravity, prompt, context.temp_allocator)
 	append(&th.messages, Store_Message{from_user = true, model_id = strings.clone(th.model_id), text = strings.clone(prompt)})
 	append(&th.messages, Store_Message{model_id = strings.clone(th.model_id), text = strings.clone("")})
 	th.running = true
@@ -59,7 +59,7 @@ gem_test_turn :: proc(t: ^testing.T, d: ^Daemon, agy, prompt: string) {
 	argv[0] = strings.clone_to_cstring(agy, context.temp_allocator)
 	pid, in_fd, out_fd, err_fd: i32 = -1, -1, -1, -1
 	testing.expect_value(t, diri_proc_spawn_argv_stdin(raw_data(argv), "", &pid, &in_fd, &out_fd, &err_fd), 0)
-	append(&d.jobs, Daemon_Job{thread_id = strings.clone(th.id), msg_idx = len(th.messages) - 1, provider = .Gemini, model_id = strings.clone(th.model_id), pid = pid, stdout_fd = out_fd, stderr_fd = err_fd, stdin_fd = in_fd, started_at = diri_now_unix()})
+	append(&d.jobs, Daemon_Job{thread_id = strings.clone(th.id), msg_idx = len(th.messages) - 1, provider = .Antigravity, model_id = strings.clone(th.model_id), pid = pid, stdout_fd = out_fd, stderr_fd = err_fd, stdin_fd = in_fd, started_at = diri_now_unix()})
 	job := &d.jobs[len(d.jobs) - 1]
 	acp_job_begin(d, job, effective, fresh, "/tmp")
 	gemini_acp_job_setup(job, spec, th.perm_mode)
@@ -212,7 +212,7 @@ test_gemini_acp_modes_allow_plan_full :: proc(t: ^testing.T) {
 		th := &d.state.threads[0]
 		msg := &th.messages[len(th.messages) - 1]
 		if len(msg.steps) > 0 do testing.expect_value(t, msg.steps[0], "Denied: Computer use · open app")
-		testing.expect_value(t, th.last_error, "Gemini wasn't allowed to use this tool.")
+		testing.expect_value(t, th.last_error, "Antigravity wasn't allowed to use this tool.")
 		wire := gem_test_read(log)
 		testing.expect(t, strings.contains(wire, `"modeId":"plan"`))
 		testing.expectf(t, strings.contains(wire, `"optionId":"deny"`), "Plan denies without a card: %s", wire)

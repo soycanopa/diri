@@ -58,11 +58,11 @@ test_gemini_accounts_lifecycle :: proc(t: ^testing.T) {
 	}
 
 	// Adding a second Gemini account snapshots the existing login into slot 1.
-	id2, cmd, ok := accounts_add(&s, .Gemini)
+	id2, cmd, ok := accounts_add(&s, .Antigravity)
 	testing.expect(t, ok)
 	testing.expect(t, strings.contains(cmd, "agy login"), cmd)
-	testing.expect_value(t, accounts_count(&s, .Gemini), 2)
-	a1 := accounts_find(&s, s.active[.Gemini])
+	testing.expect_value(t, accounts_count(&s, .Antigravity), 2)
+	a1 := accounts_find(&s, s.active[.Antigravity])
 	testing.expect(t, a1 != nil && a1.has_login)
 	testing.expect_value(t, a1.name, "one@example.com")
 
@@ -79,16 +79,16 @@ test_gemini_accounts_lifecycle :: proc(t: ^testing.T) {
 	// Refresh live token of account 1 in place, then switch to account 2: refreshed token is saved back to slot 1.
 	ra_write(live, `{"token":"tok-1-refreshed","auth_method":"oauth","id_token_email":"one@example.com"}`)
 	testing.expect(t, accounts_activate(&s, a2))
-	testing.expect_value(t, s.active[.Gemini], a2.id)
+	testing.expect_value(t, s.active[.Antigravity], a2.id)
 	testing.expect(t, strings.contains(ra_read(live), "tok-2"))
 	testing.expect(t, strings.contains(ra_read(fmt.tprintf("%s/antigravity-oauth-token", accounts_slot_dir(&s, a1))), "tok-1-refreshed"))
 
 	// Usage limit rotation works for Gemini too.
 	s.rotate = true
-	next_name, rok := accounts_on_limit(&s, .Gemini, a2.id, diri_now_unix() + 3600, diri_now_unix())
+	next_name, rok := accounts_on_limit(&s, .Antigravity, a2.id, diri_now_unix() + 3600, diri_now_unix())
 	testing.expect(t, rok)
 	testing.expect_value(t, next_name, "one@example.com")
-	testing.expect_value(t, s.active[.Gemini], a1.id)
+	testing.expect_value(t, s.active[.Antigravity], a1.id)
 	testing.expect(t, strings.contains(ra_read(live), "tok-1-refreshed"))
 }
 
@@ -121,15 +121,15 @@ test_host_account_assign_persistence :: proc(t: ^testing.T) {
 
 	// Assign Claude to a1 and Gemini to host's own login.
 	testing.expect(t, accounts_host_set(&s, "forge", .Claude, a1_id))
-	testing.expect(t, accounts_host_set(&s, "forge", .Gemini, HOST_ACCOUNT_OWN))
+	testing.expect(t, accounts_host_set(&s, "forge", .Antigravity, HOST_ACCOUNT_OWN))
 	testing.expect_value(t, accounts_host_get(&s, "forge", .Claude), a1_id)
-	testing.expect_value(t, accounts_host_get(&s, "forge", .Gemini), HOST_ACCOUNT_OWN)
+	testing.expect_value(t, accounts_host_get(&s, "forge", .Antigravity), HOST_ACCOUNT_OWN)
 	testing.expect_value(t, accounts_host_get(&s, "forge", .Codex), "")
 
 	hosts := accounts_hosts_for_account(&s, a1_id)
 	testing.expect_value(t, len(hosts), 1)
 	testing.expect_value(t, hosts[0], "forge")
-	testing.expect_value(t, remote_host_accounts_summary(.EN, &s, "forge"), "Claude: work@co.com · Gemini: host's own")
+	testing.expect_value(t, remote_host_accounts_summary(.EN, &s, "forge"), "Claude: work@co.com · Antigravity: host's own")
 
 	// Reload from disk and confirm host_accounts persisted.
 	s2: Accounts_Store
@@ -143,12 +143,12 @@ test_host_account_assign_persistence :: proc(t: ^testing.T) {
 		delete(s2.diri1_done)
 	}
 	testing.expect_value(t, accounts_host_get(&s2, "forge", .Claude), a1_id)
-	testing.expect_value(t, accounts_host_get(&s2, "forge", .Gemini), HOST_ACCOUNT_OWN)
+	testing.expect_value(t, accounts_host_get(&s2, "forge", .Antigravity), HOST_ACCOUNT_OWN)
 
 	// Removing the account clears host assignments pointing to it, leaving HOST_ACCOUNT_OWN intact.
 	testing.expect(t, accounts_remove(&s2, a1_id))
 	testing.expect_value(t, accounts_host_get(&s2, "forge", .Claude), "")
-	testing.expect_value(t, accounts_host_get(&s2, "forge", .Gemini), HOST_ACCOUNT_OWN)
+	testing.expect_value(t, accounts_host_get(&s2, "forge", .Antigravity), HOST_ACCOUNT_OWN)
 }
 
 @(test)
@@ -181,7 +181,7 @@ test_remote_auth_claude_extract_and_resolve :: proc(t: ^testing.T) {
 
 	// Zero-config default: even with empty catalog, local ~/.gemini/antigravity-cli/antigravity-oauth-token resolves.
 	ra_write(fmt.tprintf("%s/.gemini/antigravity-cli/antigravity-oauth-token", home), `{"token":"def-gem","id_token_email":"me@g.com"}`)
-	res_gem := remote_auth_resolve(&s, "vps1", .Gemini)
+	res_gem := remote_auth_resolve(&s, "vps1", .Antigravity)
 	testing.expect_value(t, res_gem.mode, Remote_Auth_Mode.Synced)
 	testing.expect_value(t, res_gem.slot, "default")
 	testing.expect(t, strings.contains(string(res_gem.data), "def-gem"))
@@ -239,7 +239,7 @@ test_remote_settings_accounts_popover :: proc(t: ^testing.T) {
 		delete(g_accounts_view.store.diri1_done)
 		g_accounts_view = saved_av
 	}
-	a := accounts_new_entry(&g_accounts_view.store, .Gemini, "vps@g.com")
+	a := accounts_new_entry(&g_accounts_view.store, .Antigravity, "vps@g.com")
 	a.has_login = true
 	aid := strings.clone(a.id, context.temp_allocator)
 
@@ -256,11 +256,11 @@ test_remote_settings_accounts_popover :: proc(t: ^testing.T) {
 	// Re-open, place a Gemini item rect, click it -> assigns account to vps1 and closes.
 	testing.expect(t, remote_settings_click(app, 220, 160))
 	g_rset.acc_count = 1
-	g_rset.acc_items[0] = Remote_Acc_Item{r = Rect{200, 200, 200, 26}, provider = .Gemini}
+	g_rset.acc_items[0] = Remote_Acc_Item{r = Rect{200, 200, 200, 26}, provider = .Antigravity}
 	g_rset.acc_items[0].id_len = copy(g_rset.acc_items[0].id[:], aid)
 	testing.expect(t, remote_settings_click(app, 250, 210))
 	testing.expect(t, !g_rset.acc_open)
-	testing.expect_value(t, accounts_host_get(&g_accounts_view.store, "vps1", .Gemini), aid)
+	testing.expect_value(t, accounts_host_get(&g_accounts_view.store, "vps1", .Antigravity), aid)
 }
 
 @(test)
@@ -418,7 +418,7 @@ test_remote_auth_end_to_end_helper :: proc(t: ^testing.T) {
 
 	// 2. Sync Codex + Gemini and verify files + one-time Codex backup.
 	remote_auth_prepare_conn(cn, &s, "forge", .Codex, nil)
-	remote_auth_prepare_conn(cn, &s, "forge", .Gemini, nil)
+	remote_auth_prepare_conn(cn, &s, "forge", .Antigravity, nil)
 	for _ in 0 ..< 150 {
 		if cn.stat_auth_syncs >= 3 do break
 		time.sleep(20 * time.Millisecond)
@@ -554,15 +554,15 @@ test_remote_host_accounts_ui_frames :: proc(t: ^testing.T) {
 	x1.has_login = true
 	replace_str(&s.active[.Codex], x1.id)
 
-	g1 := accounts_new_entry(s, .Gemini, "crisemcr@gmail.com")
+	g1 := accounts_new_entry(s, .Antigravity, "crisemcr@gmail.com")
 	g1.has_login = true
 	g1_id := strings.clone(g1.id)
 	defer delete(g1_id)
-	g2 := accounts_new_entry(s, .Gemini, "team-vps@anara.com")
+	g2 := accounts_new_entry(s, .Antigravity, "team-vps@anara.com")
 	g2.has_login = true
 	g2_id := strings.clone(g2.id)
 	defer delete(g2_id)
-	replace_str(&s.active[.Gemini], g1_id)
+	replace_str(&s.active[.Antigravity], g1_id)
 
 	_ = behavior_open_overlay(&g_app.beh, Overlay_Layer{id = ID_SETTINGS_DIALOG, kind = .Modal})
 	g_app.settings_tab = .Hosts
@@ -577,7 +577,7 @@ test_remote_host_accounts_ui_frames :: proc(t: ^testing.T) {
 
 	// Assign Claude -> vps-worker@anara.com and Gemini -> team-vps@anara.com.
 	_ = accounts_host_set(s, "forge", .Claude, c2_id)
-	_ = accounts_host_set(s, "forge", .Gemini, g2_id)
+	_ = accounts_host_set(s, "forge", .Antigravity, g2_id)
 	g_rset.acc_open = false
 	settle(&f)
 	shot(&f, png, has_png, "03-hosts-assigned-dark")

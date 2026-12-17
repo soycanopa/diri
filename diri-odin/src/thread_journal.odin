@@ -1142,7 +1142,7 @@ journal_history_rows :: proc(dir: string, out: ^[dynamic]Hist_Row, allocator: me
 		r.key = strings.clone(jt.id, allocator)
 		sid := jt.sids[0]
 		if r.agent == .Codex do sid = jt.sids[1]
-		if r.agent == .Gemini do sid = jt.sids[2]
+		if r.agent == .Antigravity do sid = jt.sids[2]
 		r.sid = strings.clone(sid, allocator)
 		title := len(jt.title) > 0 ? jt.title : clean_provisional_title(first, context.temp_allocator)
 		r.title = strings.clone(strings.trim_space(title), allocator)

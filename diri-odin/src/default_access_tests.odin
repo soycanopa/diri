@@ -179,7 +179,7 @@ test_default_access_provider_flags :: proc(t: ^testing.T) {
 	testing.expect_value(t, gemini_acp_mode(.Ask), "default")
 	ask := gemini_acp_argv(nil, .Ask)
 	testing.expect(t, !has1(ask, "--dangerously-skip-permissions"), "Ask asks")
-	ag: Model_Spec = {id = "gemini-x", provider = .Gemini}
+	ag: Model_Spec = {id = "gemini-x", provider = .Antigravity}
 	testing.expect(t, has1(build_provider_argv(ag, "", "hi", context.temp_allocator, nil, nil, false, .Unset), "--dangerously-skip-permissions"))
 
 	// Requests that still arrive: Claude's Auto escalations go to the card; other agents' are allowed.

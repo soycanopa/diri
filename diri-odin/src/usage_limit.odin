@@ -149,7 +149,7 @@ lim_line_texts :: proc(provider: Agent_Provider, obj: json.Object, out: ^[dynami
 			}
 			return true
 		}
-	case .Gemini:
+	case .Antigravity:
 		switch json_obj_str(obj, "event", "") {
 		case "error":
 			append(out, json_obj_str(obj, "message", ""))

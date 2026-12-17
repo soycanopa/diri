@@ -244,7 +244,7 @@ resolve_gemini_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) ->
 	}
 	if rp.valid_slot(acc.id) do slot = acc.id
 	// Prefer the live file when this account is currently active (agy refreshes tokens in place).
-	if s.active[.Gemini] == acc.id {
+	if s.active[.Antigravity] == acc.id {
 		if d, lok := read_regular_small(live); lok {
 			em := accounts_gemini_email(d)
 			if len(acc.ident) == 0 || em == acc.ident do return slot, d, true
@@ -280,7 +280,7 @@ remote_auth_resolve :: proc(s: ^Accounts_Store, host: string, p: Agent_Provider)
 	#partial switch p {
 	case .Claude: slot, data, ok = resolve_claude_creds(s, acc, home)
 	case .Codex:  slot, data, ok = resolve_codex_creds(s, acc, home)
-	case .Gemini: slot, data, ok = resolve_gemini_creds(s, acc, home)
+	case .Antigravity: slot, data, ok = resolve_gemini_creds(s, acc, home)
 	}
 	if !ok || len(data) == 0 || len(data) > rp.SYNC_AUTH_MAX_BYTES {
 		return Remote_Auth_Payload{mode = .None, provider = p}
@@ -339,7 +339,7 @@ remote_auth_provider_for_tui :: proc(k: Tui_Agent_Kind) -> (Agent_Provider, bool
 	#partial switch k {
 	case .Claude: return .Claude, true
 	case .Codex:  return .Codex, true
-	case .Gemini: return .Gemini, true
+	case .Antigravity: return .Antigravity, true
 	}
 	return .Claude, false
 }

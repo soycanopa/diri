@@ -11,7 +11,7 @@ import "core:unicode/utf8"
 // ═════════════════════════════════════════════════════════════════════════════
 // iMESSAGE-STYLE MULTI-AGENT @MENTION & PARENT-CHILD THREADING ENGINE
 // - Live alias matching against `model_catalog_slice()` (@Claude, @Opus,
-//   @Sonnet, @Codex, @Astra, @Sol, @Gemini, @Neon, @Carbon, etc.)
+//   @Sonnet, @Codex, @Astra, @Sol, @Antigravity, @Neon, @Carbon, etc.)
 // - Composer `@` autocomplete popup state, scoring, keyboard navigation &
 //   official brand SVG logo rendering
 // - Structured cross-agent reply metadata (`Message_Mention_Info`)
@@ -133,7 +133,7 @@ mention_provider_display :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
-	case .Gemini: return "Gemini"
+	case .Antigravity: return "Antigravity"
 	case .Acp:    return "Agent"
 	}
 	return "Agent"
@@ -157,11 +157,11 @@ mention_canonical_handle :: proc(spec: Model_Spec, allocator := context.temp_all
 		if strings.contains(low_id, "terra") || strings.contains(low_lbl, "terra") do return strings.clone("@Terra", allocator)
 		if strings.contains(low_id, "codex") || strings.contains(low_lbl, "codex") do return strings.clone("@Codex", allocator)
 		return strings.clone("@Codex", allocator)
-	case .Gemini:
+	case .Antigravity:
 		if strings.contains(low_id, "neon") || strings.contains(low_lbl, "neon") do return strings.clone("@Neon", allocator)
 		if strings.contains(low_id, "carbon") || strings.contains(low_lbl, "carbon") do return strings.clone("@Carbon", allocator)
 		if strings.contains(low_id, "hydrogen") || strings.contains(low_lbl, "hydrogen") do return strings.clone("@Hydrogen", allocator)
-		return strings.clone("@Gemini", allocator)
+		return strings.clone("@Antigravity", allocator)
 	case .Acp: // falls through to the agent's own name below
 	}
 	if len(spec.short) > 0 {
@@ -226,7 +226,7 @@ model_is_fast_executor :: proc(model_id: string, effort: Effort_Level = .Default
 mention_find_fast_in_catalog :: proc(cat: []Model_Spec) -> (spec: Model_Spec, found: bool) {
 	candidates := [4]struct{ prov: Agent_Provider, needle: string }{
 		{.Claude, "haiku"},
-		{.Gemini, "flash"},
+		{.Antigravity, "flash"},
 		{.Codex, "mini"},
 		{.Codex, "luna"},
 	}
@@ -304,14 +304,14 @@ mention_resolve_model :: proc(raw_query: string) -> (spec: Model_Spec, ok: bool)
 	case "terra":
 		return mention_find_in_catalog(cat, .Codex, "terra")
 	case "gemini", "agy", "antigravity", "google":
-		if dm := agent_defaults_model(.Gemini); len(dm) > 0 do return model_spec_by_id(dm), true
-		return mention_find_in_catalog(cat, .Gemini)
+		if dm := agent_defaults_model(.Antigravity); len(dm) > 0 do return model_spec_by_id(dm), true
+		return mention_find_in_catalog(cat, .Antigravity)
 	case "neon":
-		return mention_find_in_catalog(cat, .Gemini, "neon")
+		return mention_find_in_catalog(cat, .Antigravity, "neon")
 	case "carbon":
-		return mention_find_in_catalog(cat, .Gemini, "carbon")
+		return mention_find_in_catalog(cat, .Antigravity, "carbon")
 	case "hydrogen":
-		return mention_find_in_catalog(cat, .Gemini, "hydrogen")
+		return mention_find_in_catalog(cat, .Antigravity, "hydrogen")
 	}
 
 	// 3. Exact canonical handle match (without '@')
@@ -552,7 +552,7 @@ mention_build_candidates :: proc(query: string, out: []Mention_Candidate) -> int
 	tmp: [MAX_MODELS + 3]Mention_Candidate
 	count := 0
 
-	// Add provider-level quick handles (@Claude, @Codex, @Gemini) first when they match cleanly
+	// Add provider-level quick handles (@Claude, @Codex, @Antigravity) first when they match cleanly
 	Quick_Provider :: struct {
 		prov:   Agent_Provider,
 		handle: string,
@@ -560,13 +560,13 @@ mention_build_candidates :: proc(query: string, out: []Mention_Candidate) -> int
 	quick := [3]Quick_Provider{
 		{.Claude, "@Claude"},
 		{.Codex, "@Codex"},
-		{.Gemini, "@Gemini"},
+		{.Antigravity, "@Antigravity"},
 	}
 	for qp in quick {
 		if spec, found := mention_find_in_catalog(cat, qp.prov); found {
 			sc := mention_score_match(q_low, qp.handle[1:], spec.id, spec.label, mention_provider_display(qp.prov))
 			if len(q_low) == 0 {
-				sc += 40 // Keep @Claude / @Codex / @Gemini right at the top when user types bare '@'
+				sc += 40 // Keep @Claude / @Codex / @Antigravity right at the top when user types bare '@'
 			} else if strings.to_lower(qp.handle[1:], context.temp_allocator) == q_low {
 				sc += 60
 			}
@@ -1186,12 +1186,19 @@ test_mention_alias_resolution :: proc(t: ^testing.T) {
 
 	s_neon, ok_ne := mention_resolve_model("@neon")
 	testing.expect(t, ok_ne, "@neon must resolve")
-	testing.expect_value(t, s_neon.provider, Agent_Provider.Gemini)
+	testing.expect_value(t, s_neon.provider, Agent_Provider.Antigravity)
 	testing.expect(t, strings.contains(s_neon.id, "neon"), "@neon must match Gemini 4 Neon")
+
+	s_anti, ok_an := mention_resolve_model("@antigravity")
+	testing.expect(t, ok_an, "@antigravity must resolve")
+	testing.expect_value(t, s_anti.provider, Agent_Provider.Antigravity)
+	s_legacy, ok_lg := mention_resolve_model("@gemini")
+	testing.expect(t, ok_lg, "@gemini remains an alias")
+	testing.expect_value(t, s_legacy.provider, Agent_Provider.Antigravity)
 
 	s_carbon, ok_ca := mention_resolve_model("Carbon")
 	testing.expect(t, ok_ca, "Carbon without @ must resolve")
-	testing.expect_value(t, s_carbon.provider, Agent_Provider.Gemini)
+	testing.expect_value(t, s_carbon.provider, Agent_Provider.Antigravity)
 	testing.expect(t, strings.contains(s_carbon.id, "carbon"), "Carbon must match Gemini 4 Carbon")
 
 	_, ok_bad := mention_resolve_model("@not_a_real_agent_xyz")
@@ -1213,7 +1220,7 @@ test_mention_parsing_and_code_email_safety :: proc(t: ^testing.T) {
 		testing.expect_value(t, mentions[1].raw_token, "@Astra")
 		testing.expect_value(t, mentions[1].model.provider, Agent_Provider.Codex)
 		testing.expect_value(t, mentions[2].raw_token, "@Carbon")
-		testing.expect_value(t, mentions[2].model.provider, Agent_Provider.Gemini)
+		testing.expect_value(t, mentions[2].model.provider, Agent_Provider.Antigravity)
 	}
 
 	// Inline runs preserve exact source text cleanly

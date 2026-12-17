@@ -8,7 +8,7 @@ import "core:testing"
 // Inspired by Diri 1.0 (`diri-app/src/usage_page.rs`):
 //   - Range selector: Today (24h) | 7 days | 30 days
 //   - Metric toggle:  Cost ($) | Tokens
-//   - Hero API cost + provider share bars (Claude, Codex, Gemini, Pi, OpenCode)
+//   - Hero API cost + provider share bars (Claude, Codex, Antigravity, Pi, OpenCode)
 //   - Interactive stacked vertical bar chart with live hover tooltip readout
 //   - 5-column KPI strip (Processed tokens, Cached input, Uncached, Output, Cache savings)
 //   - Top Models breakdown table with authentic provider brand SVG logos + share bars
@@ -35,7 +35,7 @@ usage_provider_chart_color :: proc(p: Usage_Provider, th: ^Theme) -> Color {
 	switch p {
 	case .Claude:   return rgba_hex(0xCF876D) // Official Diri 1.0 warm terracotta
 	case .Codex:    return th.dark ? rgba_hex(0x60A5FA) : rgba_hex(0x2563EB)
-	case .Gemini:   return rgba_hex(0x3186FF) // Antigravity blue
+	case .Antigravity:   return rgba_hex(0x3186FF) // Antigravity blue
 	case .Pi:       return th.dark ? rgba_hex(0x34D399) : rgba_hex(0x059669)
 	case .OpenCode: return th.dark ? rgba_hex(0xFBBF24) : rgba_hex(0xD97706)
 	}

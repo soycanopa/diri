@@ -1,6 +1,6 @@
 package diri
 
-// ACP permission requests (Gemini via `agy acp`, and every other ACP agent) on the same approval
+// ACP permission requests (Antigravity via `agy acp`, and every other ACP agent) on the same approval
 // card as Claude's (approvals.odin, approvals_ui.odin). Installed as the approval_hook.odin hooks
 // when the daemon starts.
 //

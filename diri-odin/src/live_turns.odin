@@ -41,7 +41,7 @@ steer_way :: proc(p: Agent_Provider, model_id: string, remote: bool) -> Steer_Wa
 	switch p {
 	case .Claude: return .Claude_Stdin
 	case .Codex:  return remote ? .None : .Codex_Turn // hosts run `codex exec`, without stdin
-	case .Gemini: return remote ? .None : .Acp_Prompt // hosts run `agy -p`
+	case .Antigravity: return remote ? .None : .Acp_Prompt // hosts run `agy -p`
 	case .Acp:
 		if pi_is_model(model_id) && !remote do return .Pi_Rpc
 		if m, ok := acp_manifest_for_model(model_id); ok && m.steer && !remote do return .Acp_Prompt

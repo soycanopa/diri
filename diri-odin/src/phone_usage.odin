@@ -42,7 +42,7 @@ phone_usage_json :: proc(s: ^Usage_Today_Summary, allocator := context.temp_allo
 	prov_ids := [Usage_Provider]string{
 		.Claude   = "claude",
 		.Codex    = "codex",
-		.Gemini   = "gemini",
+		.Antigravity   = "gemini",
 		.Pi       = "pi",
 		.OpenCode = "opencode",
 	}

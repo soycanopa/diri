@@ -72,12 +72,12 @@ g_cmd_gui:    Agent_Cmd_Cache
 
 // ── Keys ─────────────────────────────────────────────────────────────────────
 
-// The list a model's agent shares: "claude", "codex", "gemini", "acp:<agent>".
+// The list a model's agent shares: "claude", "codex", "antigravity", "acp:<agent>".
 agent_commands_key :: proc(spec: Model_Spec) -> string {
 	switch spec.provider {
 	case .Claude: return "claude"
 	case .Codex:  return "codex"
-	case .Gemini: return "gemini"
+	case .Antigravity: return "antigravity"
 	case .Acp:
 		base, _ := acp_model_split(spec.id)
 		return base
@@ -535,7 +535,7 @@ cmd_acp_update :: proc(d: ^Daemon, job: ^Daemon_Job, upd: json.Object) {
 	context.allocator = runtime.heap_allocator() // the lists outlive the call
 	cwd, ok := cmd_job_cwd(d, job)
 	if !ok do return
-	agent := job.provider == .Gemini ? "gemini" : agent_commands_key(Model_Spec{id = job.model_id, provider = .Acp})
+	agent := job.provider == .Antigravity ? "antigravity" : agent_commands_key(Model_Spec{id = job.model_id, provider = .Acp})
 	cmd_daemon_update(d, agent, cwd, cmd_from_acp(upd))
 }
 

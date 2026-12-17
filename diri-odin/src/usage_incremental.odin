@@ -156,7 +156,7 @@ usage_scan_incremental_with :: proc(inc: ^Usage_Inc_State, s: ^Usage_Today_Summa
 
 		g_usage_inc_active = inc
 		usage_scan_claude_codex(home, win_start, &inc.seen, acc)
-		usage_scan_antigravity_transcripts(home, win_start, &acc.by_provider[.Gemini], acc)
+		usage_scan_antigravity_transcripts(home, win_start, &acc.by_provider[.Antigravity], acc)
 		budget := 140
 		usage_scan_tree(fmt.tprintf("%s/.pi/agent/sessions", home), ".jsonl", 0, win_start, .Pi, &inc.seen, &acc.by_provider[.Pi], acc, &budget, &acc.files_skipped[.Pi])
 		g_usage_inc_active = nil
@@ -174,7 +174,7 @@ usage_scan_incremental_with :: proc(inc: ^Usage_Inc_State, s: ^Usage_Today_Summa
 		win_start := day_start_unix - i64(USAGE_HISTORY_DAYS - 1) * 86400
 		seen := make(map[u64]struct{}, 16, context.temp_allocator)
 		budget := 160
-		usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Gemini, &seen, &s.by_provider[.Gemini], s, &budget, &s.files_skipped[.Gemini])
+		usage_scan_tree(fmt.tprintf("%s/.gemini/tmp", home), ".json", 0, win_start, .Antigravity, &seen, &s.by_provider[.Antigravity], s, &budget, &s.files_skipped[.Antigravity])
 		budget = 200
 		usage_scan_tree(fmt.tprintf("%s/.local/share/opencode/storage/message", home), ".json", 0, win_start, .OpenCode, &seen, &s.by_provider[.OpenCode], s, &budget, &s.files_skipped[.OpenCode])
 	}

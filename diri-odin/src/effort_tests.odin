@@ -50,7 +50,7 @@ test_effort_cache_roundtrip :: proc(t: ^testing.T) {
 	status: [Agent_Provider]Model_Provider_Status
 	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
 	models_parse_claude_init(EFFORT_FIXTURE_CLAUDE_INIT, &per[.Claude], context.temp_allocator)
-	models_parse_agy_list(MODEL_FIXTURE_AGY_MODELS, &per[.Gemini], context.temp_allocator)
+	models_parse_agy_list(MODEL_FIXTURE_AGY_MODELS, &per[.Antigravity], context.temp_allocator)
 	b := model_bank_build(&per, status, 1234, context.temp_allocator)
 	b2, ok := models_cache_decode(models_cache_encode(b, context.temp_allocator), context.temp_allocator)
 	testing.expect(t, ok && b2.count == b.count && b2.fetched_at == 1234)

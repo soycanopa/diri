@@ -97,7 +97,7 @@ perm_mode_description :: proc(m: Perm_Mode) -> string {
 
 // Does the agent honour this mode as named? (See the table above.)
 perm_mode_supported :: proc(p: Agent_Provider, m: Perm_Mode) -> bool {
-	if m == .Ask do return p == .Claude || p == .Gemini || p == .Codex // Gemini asks over ACP (gemini_acp.odin), Codex over app-server (codex_server.odin)
+	if m == .Ask do return p == .Claude || p == .Antigravity || p == .Codex // Gemini asks over ACP (gemini_acp.odin), Codex over app-server (codex_server.odin)
 	if m == .Auto do return p == .Claude
 	return true
 }
@@ -116,7 +116,7 @@ perm_mode_fallback_note :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return ""
 	case .Codex:  return "" // asks over app-server (codex_server.odin)
-	case .Gemini: return "" // asks over ACP (gemini_acp.odin)
+	case .Antigravity: return "" // asks over ACP (gemini_acp.odin)
 	case .Acp:    return "" // ACP agents ask through session/request_permission
 	}
 	return ""
@@ -161,7 +161,7 @@ perm_mode_args :: proc(p: Agent_Provider, m: Perm_Mode) -> []string {
 		case .Auto_Edit:          return PM_CODEX_EDIT[:]
 		case .Full, .Auto:        return PM_CODEX_FULL[:]
 		}
-	case .Gemini:
+	case .Antigravity:
 		switch perm_mode_effective(p, m) {
 		case .Unset, .Ask, .Plan: return PM_AGY_PLAN[:]
 		case .Auto_Edit:          return PM_AGY_EDIT[:]

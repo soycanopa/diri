@@ -6,7 +6,7 @@ package diri
 //   Claude  `claude -p --input-format stream-json` + an `initialize` control request; the
 //           control_response lists the models the signed-in account can use.
 //   Codex   `~/.codex/models_cache.json`, which Codex refreshes itself.
-//   Gemini  `agy models` (tab-separated `id<TAB>name` lines).
+//   Antigravity  `agy models` (tab-separated `id<TAB>name` lines).
 //
 // The results are cached in `~/.diri-odin/model-cache.json`. Startup reads only that cache; the
 // CLIs are probed on a background thread, and the new catalog is swapped in on the main thread.
@@ -86,7 +86,7 @@ model_logo_for_provider :: proc(p: Agent_Provider) -> i32 {
 	switch p {
 	case .Claude: return 0
 	case .Codex:  return 1
-	case .Gemini: return 3
+	case .Antigravity: return 3
 	case .Acp:    return -1 // each ACP agent has its own logo (acp_catalog.odin)
 	}
 	return 0
@@ -276,7 +276,7 @@ model_strip_paren :: proc(s: string) -> string {
 // The agy model ID that runs `spec` at `e`: its base plus the effort suffix, when agy
 // listed that variant. Other providers and Default keep the ID.
 model_effort_variant_id :: proc(spec: Model_Spec, e: Effort_Level) -> string {
-	if spec.provider != .Gemini || e == .Default || e == spec.default_effort || e not_in spec.efforts do return spec.id
+	if spec.provider != .Antigravity || e == .Default || e == spec.default_effort || e not_in spec.efforts do return spec.id
 	want := fmt.tprintf("%s-%s", model_effort_base(spec.id), effort_wire(e))
 	b := models_bank()
 	for i in 0 ..< b.count {
@@ -285,7 +285,7 @@ model_effort_variant_id :: proc(spec: Model_Spec, e: Effort_Level) -> string {
 	return spec.id
 }
 
-// Gemini: `agy models` prints `id<TAB>display name` lines. Effort variants of one model are
+// Antigravity: `agy models` prints `id<TAB>display name` lines. Effort variants of one model are
 // listed once (the `-high` variant when present, else the first). Every base model agy offers,
 // including the Claude models it hosts, is listed; effort variants stay unlisted.
 models_parse_agy_list :: proc(text: string, out: ^[dynamic]Model_Entry, allocator := context.allocator) -> bool {
@@ -301,7 +301,7 @@ models_parse_agy_list :: proc(text: string, out: ^[dynamic]Model_Entry, allocato
 		short := strings.has_prefix(name, "Gemini ") ? name[7:] : name
 		append(out, Model_Entry{
 			id = strings.clone(id, allocator), label = strings.clone(name, allocator), short = strings.clone(short, allocator),
-			provider = .Gemini, listed = false,
+			provider = .Antigravity, listed = false,
 		})
 	}
 	// Pick one listed variant per base name, in the order agy reports them.
@@ -646,7 +646,7 @@ model_infer_provider :: proc(id: string) -> Agent_Provider {
 	   strings.has_prefix(low, "o3") || strings.has_prefix(low, "o4") {
 		return .Codex
 	}
-	if strings.has_prefix(low, "gemini") do return .Gemini
+	if strings.has_prefix(low, "gemini") do return .Antigravity
 	if strings.has_prefix(low, ACP_MODEL_PREFIX) do return .Acp // acp_catalog.odin
 	return .Claude
 }
@@ -817,7 +817,7 @@ models_refresh_work :: proc "c" (_: rawptr) {
 	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 32, context.temp_allocator)
 	status[.Claude] = models_probe_claude(&per[.Claude])
 	status[.Codex] = models_probe_codex(&per[.Codex])
-	status[.Gemini] = models_probe_agy(&per[.Gemini])
+	status[.Antigravity] = models_probe_agy(&per[.Antigravity])
 	status[.Acp] = acp_catalog_probe(&per[.Acp]) // acp_catalog.odin: stats only
 	if m, has := acp_manifest_by_id("opencode"); has {
 		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
@@ -875,7 +875,7 @@ models_refresh_done :: proc "c" (_: rawptr) {
 
 models_bank_has_missing_primary :: proc(b: ^Model_Bank) -> bool {
 	if b == nil do return true
-	for p in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+	for p in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
 		if b.status[p] != .Ok do return true
 	}
 	return false
@@ -913,7 +913,7 @@ model_provider_title :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
-	case .Gemini: return "Gemini"
+	case .Antigravity: return "Antigravity"
 	case .Acp:    return "Other agents"
 	}
 	return ""
@@ -928,7 +928,7 @@ model_provider_note :: proc(p: Agent_Provider, s: Model_Provider_Status) -> stri
 		switch p {
 		case .Claude: return "claude not installed"
 		case .Codex:  return "codex not installed"
-		case .Gemini: return "agy not installed"
+		case .Antigravity: return "agy not installed"
 		case .Acp:    return "No other agents installed"
 		}
 	}

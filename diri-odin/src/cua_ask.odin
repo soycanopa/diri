@@ -44,7 +44,7 @@ cua_ask_agent_name :: proc(p: Agent_Provider) -> string {
 	switch p {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
-	case .Gemini: return "Gemini"
+	case .Antigravity: return "Antigravity"
 	case .Acp:    return "The agent"
 	}
 	return "The agent"
@@ -397,8 +397,8 @@ test_cua_ask_card_text :: proc(t: ^testing.T) {
 	title, detail := cua_ask_card_text("Claude", "tab", "Inbox (3) - me@example.com - Gmail", "https://mail.google.com/mail/u/0/#inbox")
 	testing.expect_value(t, title, `Let Claude use the tab "Inbox (3) - me@example.com - Gmail"?`)
 	testing.expect_value(t, detail, "mail.google.com")
-	st, _ := cua_ask_card_text("Gemini", "setup", "", "")
-	testing.expect_value(t, st, "Let Gemini use your browser?")
+	st, _ := cua_ask_card_text("Antigravity", "setup", "", "")
+	testing.expect_value(t, st, "Let Antigravity use your browser?")
 	dt, _ := cua_ask_card_text("Claude", "desktop_perms", "", "")
 	testing.expect_value(t, dt, "Let Claude use Mac apps?")
 	testing.expect_value(t, cua_ask_answer_line("cua-1-2", true), `{"ev":"cua_answer","request_id":"cua-1-2","allow":true}`)

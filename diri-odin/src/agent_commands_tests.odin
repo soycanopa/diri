@@ -156,7 +156,7 @@ test_agent_commands_codex_and_acp_lists :: proc(t: ^testing.T) {
 
 	testing.expect_value(t, agent_commands_key(model_spec_by_id("claude-opus-5-5")), "claude")
 	testing.expect_value(t, agent_commands_key(Model_Spec{id = "acp:opencode/anthropic/x", provider = .Acp}), "acp:opencode")
-	testing.expect_value(t, agent_commands_key(Model_Spec{id = "gemini-x", provider = .Gemini}), "gemini")
+	testing.expect_value(t, agent_commands_key(Model_Spec{id = "gemini-x", provider = .Antigravity}), "antigravity")
 }
 
 // Codex: every "/name" of a skill in the message runs it, not just one at the start; paths and

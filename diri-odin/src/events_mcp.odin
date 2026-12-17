@@ -596,7 +596,7 @@ evr_op_upsert :: proc(d: ^Daemon, o: json.Object) -> string {
 	}
 	if s, has := evr_str_arg(o, "agent"); has && len(strings.trim_space(s)) > 0 {
 		spec, matched := mention_resolve_model(s)
-		if !matched do return evr_err("unknown_agent", fmt.tprintf("No agent or model “%s”. Try claude, codex, gemini, or a model ID.", strings.trim_space(s)), "agent")
+		if !matched do return evr_err("unknown_agent", fmt.tprintf("No agent or model “%s”. Try claude, codex, antigravity, or a model ID.", strings.trim_space(s)), "agent")
 		set(&r.model_id, spec.id)
 	}
 	if s, has := evr_str_arg(o, "prompt"); has {

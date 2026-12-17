@@ -4,7 +4,7 @@ package diri
 gemini_failed_404 :: proc(t: ^Store_Thread) -> bool {
 	if t == nil || t.running || !gemini_model_missing(t.last_error) || len(t.messages) == 0 do return false
 	m := &t.messages[len(t.messages) - 1]
-	return !m.from_user && model_spec_by_id(m.model_id).provider == .Gemini
+	return !m.from_user && model_spec_by_id(m.model_id).provider == .Antigravity
 }
 
 Gemini_Banner :: struct {
@@ -18,9 +18,9 @@ gemini_banner :: proc(t: ^Store_Thread, comp: Rect, below: f32, loc: Locale) -> 
 	retrying := t.running && t.gemini_retrying
 	if !retrying && !gemini_failed_404(t) do return
 	labels := [Locale][5]string{
-		.EN = {"Gemini stopped responding", "Continuing in this chat…", "Gemini couldn’t continue", "This model may be unavailable.", "Change model"},
-		.ES = {"Gemini dejó de responder", "Reanudando el chat…", "Gemini no pudo continuar", "Es posible que el modelo no esté disponible.", "Cambiar modelo"},
-		.ZH = {"Gemini 已停止响应", "正在当前对话中继续…", "Gemini 无法继续", "此模型可能暂时不可用。", "切换模型"},
+		.EN = {"Antigravity stopped responding", "Continuing in this chat…", "Antigravity couldn’t continue", "This model may be unavailable.", "Change model"},
+		.ES = {"Antigravity dejó de responder", "Reanudando el chat…", "Antigravity no pudo continuar", "Es posible que el modelo no esté disponible.", "Cambiar modelo"},
+		.ZH = {"Antigravity 已停止响应", "正在当前对话中继续…", "Antigravity 无法继续", "此模型可能暂时不可用。", "切换模型"},
 	}
 	words := labels[loc]
 	b.title, b.detail = words[0], words[1]

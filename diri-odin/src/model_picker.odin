@@ -343,7 +343,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 				if sc, mask := picker_score(q, name, m.label, from, s.id); sc > 0 do append(&hits, Picker_Row{kind = .Sub, mi = i, sub = s, mask = mask, score = sc})
 			}
 		}
-		for prov in ([3]Agent_Provider{.Claude, .Codex, .Gemini}) {
+		for prov in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
 			if !has_prov[prov] || !agent_defaults_enabled(prov) do continue
 			ds := model_cli_default_spec(prov)
 			if sc, mask := picker_score(q, ds.label, provider_name(prov), "default", "cli", ds.id); sc > 0 {

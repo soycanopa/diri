@@ -40,9 +40,12 @@ test_agent_defaults_cli_inheritance_and_extra_args :: proc(t: ^testing.T) {
 	cx_argv := build_provider_argv(cx_def, "", "hi")
 	testing.expect(t, !has_flag(cx_argv[:], "-m"), "Codex CLI default omits -m")
 
-	gm_def := model_resolve_for_launch(model_spec_by_id(GEMINI_DEFAULT_MODEL_ID))
+	gm_def := model_resolve_for_launch(model_spec_by_id(ANTIGRAVITY_DEFAULT_MODEL_ID))
 	gm_argv := build_provider_argv(gm_def, "", "hi")
-	testing.expect(t, !has_flag(gm_argv[:], "--model"), "Gemini CLI default omits --model")
+	testing.expect(t, !has_flag(gm_argv[:], "--model"), "Antigravity CLI default omits --model")
+	legacy_def := model_spec_by_id(LEGACY_GEMINI_DEFAULT_MODEL_ID)
+	testing.expect_value(t, legacy_def.provider, .Antigravity)
+	testing.expect_value(t, legacy_def.id, ANTIGRAVITY_DEFAULT_MODEL_ID)
 
 	// 2. Setting a default_model in agent defaults resolves `<agent>:default` and `@claude`.
 	agent_defaults_set_model(.Claude, "claude-opus-5-5")
@@ -318,7 +321,7 @@ test_agent_defaults_and_sched_effort_ui_frames :: proc(t: ^testing.T) {
 	agent_defaults_set_binary_path(.Claude, "~/.local/bin/claude")
 	agent_defaults_set_extra_args(.Claude, "--max-turns 12")
 	agent_defaults_set_env_vars(.Claude, "ANTHROPIC_BASE_URL=https://proxy.internal")
-	agent_defaults_set_enabled(.Gemini, false)
+	agent_defaults_set_enabled(.Antigravity, false)
 	agent_diag_set_test(.Claude, Agent_Diag{state = .Ready, path = "/Users/dev/.local/bin/claude", version = "2.1.48 (Claude Code)", custom = true})
 	agent_diag_set_test(.Codex, Agent_Diag{state = .Ready, path = "/opt/homebrew/bin/codex", version = "codex-cli 0.42.0"})
 	effort_select(.Claude, .High)
