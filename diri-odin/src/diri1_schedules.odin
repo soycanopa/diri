@@ -290,7 +290,7 @@ d1_agent_alias :: proc(kind: string) -> string {
 	switch kind {
 	case "claudeCode", "claude": return "claude"
 	case "codex":                return "codex"
-	case "gemini", "antigravity", "agy": return "gemini"
+	case "gemini", "antigravity", "agy": return "antigravity"
 	case "shell", "note", "generic", "unknown", "": return ""
 	}
 	return strings.to_lower(kind, context.temp_allocator)

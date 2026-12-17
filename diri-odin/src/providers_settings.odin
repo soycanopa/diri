@@ -141,7 +141,7 @@ providers_builtin_from_id :: proc(id: string) -> (Agent_Provider, bool) {
 	switch id {
 	case "claude": return .Claude, true
 	case "codex":  return .Codex, true
-	case "gemini": return .Antigravity, true
+	case "gemini", "antigravity": return .Antigravity, true
 	}
 	return .Claude, false
 }

@@ -181,7 +181,8 @@ wl_herdr_agent_kind :: proc(raw: string) -> string {
 	switch {
 	case strings.contains(low, "claude"):   return "claude"
 	case strings.contains(low, "codex"):    return "codex"
-	case strings.contains(low, "gemini"):   return "gemini"
+	case strings.contains(low, "antigravity") || strings.contains(low, "agy"): return "antigravity"
+	case strings.contains(low, "gemini"):   return "antigravity" // old gemini plants now run agy
 	case strings.contains(low, "opencode"): return "opencode"
 	case strings.contains(low, "pi"):       return low == "pi" ? "pi" : ""
 	}

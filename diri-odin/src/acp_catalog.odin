@@ -37,7 +37,6 @@ ACP_AGENTS := [?]Acp_Agent_Manifest{
 	{id = "cursor", name = "Cursor", bins = {"cursor-agent"}, args = {"acp"}, install = "curl https://cursor.com/install -fsS | bash", logo = 5, dirs = {".cursor/bin"}},
 	{id = "opencode", name = "OpenCode", bins = {"opencode"}, args = {"acp"}, install = "brew install sst/tap/opencode", logo = 4, steer = true, dirs = {".opencode/bin"}},
 	{id = "pi", name = "Pi", bins = {"pi"}, args = {"--mode", "rpc", "--no-themes"}, install = "npm install -g @earendil-works/pi-coding-agent", logo = 2, steer = true, dirs = {".local/bin", ".npm-global/bin"}},
-	{id = "gemini-cli", name = "Gemini CLI", bins = {"gemini"}, args = {"--acp"}, install = "npm install -g @google/gemini-cli", logo = 3},
 	{id = "devin", name = "Devin", bins = {"devin"}, args = {"acp"}, install = "curl -fsSL https://cli.devin.ai/install.sh | bash", logo = -1},
 	{id = "grok-build", name = "Grok", bins = {"grok"}, args = {"--no-auto-update", "agent", "--no-leader", "stdio"}, install = "npm install -g @xai-official/grok", logo = 15, dirs = {".grok/bin"}},
 	{id = "goose", name = "Goose", bins = {"goose"}, args = {"acp"}, install = "brew install block-goose-cli", logo = -1},
@@ -177,13 +176,13 @@ test_acp_catalog_detects_installed_agents_by_stat :: proc(t: ^testing.T) {
 	dir := fmt.tprintf("%s/diri-acp-cat-%d-%d", strings.trim_right(os.get_env("TMPDIR", context.temp_allocator), "/"), os.get_pid(), diri_now_unix())
 	_ = os.make_directory_all(dir)
 	defer os.remove_all(dir)
-	for name in ([?]string{"opencode", "gemini"}) {
+	for name in ([?]string{"opencode", "devin"}) {
 		p := fmt.tprintf("%s/%s", dir, name)
 		_ = os.write_entire_file(p, "#!/bin/sh\n")
 		_ = os.chmod(p, os.Permissions_Read_All + os.Permissions_Execute_All + {.Write_User})
 	}
 	// Not executable: not an agent.
-	_ = os.write_entire_file(fmt.tprintf("%s/devin", dir), "x")
+	_ = os.write_entire_file(fmt.tprintf("%s/cursor-agent", dir), "x")
 	acp_test_lock_dirs(dir)
 	defer acp_test_unlock_dirs()
 
@@ -195,15 +194,15 @@ test_acp_catalog_detects_installed_agents_by_stat :: proc(t: ^testing.T) {
 		testing.expect_value(t, e.provider, Agent_Provider.Acp)
 		append(&ids, e.id)
 	}
-	testing.expect(t, slice.contains(ids[:], "acp:opencode") && slice.contains(ids[:], "acp:gemini-cli"), "opencode and gemini detected")
+	testing.expect(t, slice.contains(ids[:], "acp:opencode") && slice.contains(ids[:], "acp:devin"), "opencode and devin detected")
 
 	argv := make([dynamic]cstring, 0, 8, context.temp_allocator)
-	acp_append_argv(&argv, "acp:gemini-cli")
+	acp_append_argv(&argv, "acp:devin")
 	if !testing.expect(t, len(argv) == 4, "env, PATH, the program and its flag") do return
 	testing.expect_value(t, string(argv[0]), "/usr/bin/env")
 	testing.expect(t, strings.has_prefix(string(argv[1]), fmt.tprintf("PATH=%s:", dir)), "own dir first on PATH")
-	testing.expect_value(t, string(argv[2]), fmt.tprintf("%s/gemini", dir))
-	testing.expect_value(t, string(argv[3]), "--acp")
+	testing.expect_value(t, string(argv[2]), fmt.tprintf("%s/devin", dir))
+	testing.expect_value(t, string(argv[3]), "acp")
 
 	// Every manifest is complete and its model ID round-trips.
 	for &m in ACP_AGENTS {

@@ -93,8 +93,7 @@ fam_terminal_kind :: proc(kind: string) -> (Tui_Agent_Kind, bool) {
 	case "terminal", "shell": return .Shell, true
 	case "claude":            return .Claude, true
 	case "codex":             return .Codex, true
-	case "gemini":            return .Gemini, true
-	case "agy":               return .Antigravity, true
+	case "gemini", "agy", "antigravity": return .Antigravity, true
 	case "pi":                return .Pi, true
 	case "opencode":          return .OpenCode, true
 	case "cursor":            return .Cursor, true

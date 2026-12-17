@@ -10,7 +10,7 @@ import "core:time"
 
 // ═════════════════════════════════════════════════════════════════════════════
 // NATIVE AGENT & LOCAL HISTORY DISCOVERY
-// - Detects real installed agent CLIs (Claude, Codex, Pi, Gemini, OpenCode, Aider, Amp)
+// - Detects real installed agent CLIs (Claude, Codex, Pi, Antigravity, OpenCode, Aider, Amp)
 // - Scans real Claude Code (~/.claude/projects), Codex (~/.codex/sessions), and
 //   Pi (~/.pi/agent/sessions) JSONL transcripts in milliseconds (first 8 KB only!)
 // - Resolves clean `owner/repo` names from `.git/config` origin URLs
@@ -560,7 +560,7 @@ discovery_init_defaults :: proc(res: ^Discovery_Result) {
 		{id = "claude",   name = "Claude",   bin = "claude",   logo_id = 0, primary = true},
 		{id = "codex",    name = "Codex",    bin = "codex",    logo_id = 1, primary = true},
 		{id = "pi",       name = "Pi",       bin = "pi",       logo_id = 2, primary = false},
-		{id = "gemini",   name = "Gemini",   bin = "gemini",   logo_id = 3, primary = false},
+		{id = "antigravity", name = "Antigravity", bin = "agy", logo_id = 3, primary = false},
 		{id = "opencode", name = "OpenCode", bin = "opencode", logo_id = 4, primary = false},
 		{id = "cursor",   name = "Cursor",   bin = "cursor",   logo_id = 5, primary = false},
 		{id = "amp",      name = "Amp",      bin = "amp",      logo_id = 6, primary = false},

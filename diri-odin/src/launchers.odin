@@ -53,7 +53,7 @@ TUI_CLI_SPECS := [7]Tui_Cli_Spec{
 	{.Claude, "tui:claude", "Claude Code", "claude", ""},
 	{.Codex, "tui:codex", "Codex", "codex", ""},
 	{.Pi, "tui:pi", "Pi", "pi", ""},
-	{.Gemini, "tui:gemini", "Gemini", "gemini", "agy"},
+	{.Antigravity, "tui:antigravity", "Antigravity", "agy", ""},
 	{.OpenCode, "tui:opencode", "OpenCode", "opencode", ""},
 	{.Cursor, "tui:cursor", "Cursor", "cursor-agent", ""},
 	{.Amp, "tui:amp", "Amp", "amp", ""},
