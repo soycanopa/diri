@@ -1122,6 +1122,8 @@ UI_Icon :: enum i32 {
 	Bar_Chart_01              = 39,
 	Chevron_Left              = 40,
 	Calendar                  = 41,
+	Star                      = 42, // model favorite, outline
+	Star_Filled               = 43, // model favorite, saved
 	// Sidebar triage (sidebar_g.odin)
 	Clock                     = 60,
 	Alarm_Clock               = 61,

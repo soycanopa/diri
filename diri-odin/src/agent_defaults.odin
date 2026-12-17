@@ -58,12 +58,14 @@ when ODIN_TEST {
 	@(private = "file", thread_local) g_agent_def:          [Agent_Provider]Agent_Default_Entry
 	@(private = "file", thread_local) g_agent_def_acp_off:  [dynamic]string
 	@(private = "file", thread_local) g_agent_def_models_off: [dynamic]string
+	@(private = "file", thread_local) g_agent_def_favorites:  [dynamic]string
 	@(private = "file", thread_local) g_agent_def_loaded:   bool
 	@(private = "file", thread_local) g_agent_diag:         [Agent_Provider]Agent_Diag
 } else {
 	@(private = "file") g_agent_def:          [Agent_Provider]Agent_Default_Entry
 	@(private = "file") g_agent_def_acp_off:  [dynamic]string
 	@(private = "file") g_agent_def_models_off: [dynamic]string
+	@(private = "file") g_agent_def_favorites:  [dynamic]string
 	@(private = "file") g_agent_def_loaded:   bool
 	@(private = "file") g_agent_def_mu:       sync.Mutex
 	@(private = "file") g_agent_diag:         [Agent_Provider]Agent_Diag
@@ -227,6 +229,13 @@ agent_def_clear_models_off_unlocked :: proc() {
 }
 
 @(private = "file")
+agent_def_clear_favorites_unlocked :: proc() {
+	h := runtime.heap_allocator()
+	for s in g_agent_def_favorites do delete(s, h)
+	clear(&g_agent_def_favorites)
+}
+
+@(private = "file")
 agent_defaults_decode_unlocked :: proc(text: string) {
 	val, jerr := json.parse_string(text, allocator = context.temp_allocator)
 	if jerr != .None do return
@@ -262,6 +271,14 @@ agent_defaults_decode_unlocked :: proc(text: string) {
 		for item in arr {
 			s, is_s := item.(json.String)
 			if is_s && len(s) > 0 do append(&g_agent_def_models_off, strings.clone(string(s), h))
+		}
+	}
+	agent_def_clear_favorites_unlocked()
+	if arr, has_a := root["favorite_models"].(json.Array); has_a {
+		h := runtime.heap_allocator()
+		for item in arr {
+			s, is_s := item.(json.String)
+			if is_s && len(s) > 0 do append(&g_agent_def_favorites, strings.clone(string(s), h))
 		}
 	}
 }
@@ -326,6 +343,16 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 			json_write_str(&sb, id)
 		}
 		strings.write_byte(&sb, ']')
+		first = false
+	}
+	if len(g_agent_def_favorites) > 0 {
+		if !first do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `"favorite_models":[`)
+		for id, i in g_agent_def_favorites {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, id)
+		}
+		strings.write_byte(&sb, ']')
 	}
 	strings.write_string(&sb, "}\n")
 	return strings.to_string(sb)
@@ -353,6 +380,7 @@ agent_defaults_reload :: proc() {
 		}
 		agent_def_clear_acp_off_unlocked()
 		agent_def_clear_models_off_unlocked()
+		agent_def_clear_favorites_unlocked()
 		agent_defaults_load_unlocked()
 	}
 }
@@ -372,8 +400,19 @@ agent_defaults_reset_test :: proc() {
 		}
 		agent_def_clear_acp_off_unlocked()
 		agent_def_clear_models_off_unlocked()
+		agent_def_clear_favorites_unlocked()
 		g_agent_def_loaded = true
 	}
+}
+
+// JSON round-trip helpers for tests (the private codec stays file-local).
+agent_defaults_encode_test :: proc() -> string {
+	when ODIN_TEST do return agent_defaults_encode_unlocked(context.temp_allocator)
+	return ""
+}
+
+agent_defaults_decode_test :: proc(text: string) {
+	when ODIN_TEST do agent_defaults_decode_unlocked(text)
 }
 
 agent_defaults_model :: proc(p: Agent_Provider, allocator := context.temp_allocator) -> string {
@@ -553,6 +592,54 @@ agent_defaults_set_model_enabled :: proc(model_id: string, on: bool) {
 		append(&g_agent_def_models_off, strings.clone(id, h))
 	}
 	agent_defaults_save_unlocked()
+}
+
+// Models kept on the picker's Favorites tab, in the order they were starred.
+agent_defaults_model_favorite :: proc(model_id: string) -> bool {
+	id := strings.trim_space(model_id)
+	if len(id) == 0 do return false
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	for s in g_agent_def_favorites do if s == id do return true
+	return false
+}
+
+agent_defaults_set_model_favorite :: proc(model_id: string, on: bool) {
+	id := strings.trim_space(model_id)
+	if len(id) == 0 do return
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	h := runtime.heap_allocator()
+	found := -1
+	for s, i in g_agent_def_favorites {
+		if s == id { found = i; break }
+	}
+	if on {
+		if found >= 0 do return
+		append(&g_agent_def_favorites, strings.clone(id, h))
+	} else {
+		if found < 0 do return
+		delete(g_agent_def_favorites[found], h)
+		ordered_remove(&g_agent_def_favorites, found)
+	}
+	agent_defaults_save_unlocked()
+}
+
+agent_defaults_favorites :: proc(allocator := context.temp_allocator) -> []string {
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	out := make([]string, len(g_agent_def_favorites), allocator)
+	for s, i in g_agent_def_favorites do out[i] = strings.clone(s, allocator)
+	return out
 }
 
 // Parses KEY=VALUE environment overrides separated by whitespace, commas, or newlines.

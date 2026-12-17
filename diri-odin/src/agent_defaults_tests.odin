@@ -452,11 +452,12 @@ test_agent_defaults_binary_env_enable_and_diag :: proc(t: ^testing.T) {
 	}
 	agent_defaults_set_enabled(.Codex, false)
 	agent_defaults_set_acp_enabled("acp:opencode", false)
-	rows := picker_rows_for(cat[:], "", "")
-	for r in rows {
-		if r.kind == .Model {
-			testing.expect(t, cat[r.mi].provider != .Codex, "disabled Codex hidden from picker")
-			testing.expect(t, cat[r.mi].id != "acp:opencode", "disabled ACP hidden from picker")
+	for tab in Picker_Tab {
+		for r in picker_rows_for(cat[:], "", "", tab) {
+			if r.kind == .Model {
+				testing.expect(t, cat[r.mi].provider != .Codex, "disabled Codex hidden from picker")
+				testing.expect(t, cat[r.mi].id != "acp:opencode", "disabled ACP hidden from picker")
+			}
 		}
 	}
 
@@ -465,4 +466,28 @@ test_agent_defaults_binary_env_enable_and_diag :: proc(t: ^testing.T) {
 	diag := agent_diag_probe_sync(.Codex)
 	testing.expect_value(t, diag.state, Agent_Diag_State.Custom_Missing)
 	testing.expect(t, diag.custom)
+}
+
+@(test)
+test_agent_defaults_favorites_encode_decode :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	agent_defaults_reset_test()
+	defer agent_defaults_reset_test()
+
+	agent_defaults_set_model_favorite("claude-opus-5-5", true)
+	agent_defaults_set_model_favorite("claude-opus-5-5", true) // idempotent
+	agent_defaults_set_model_favorite("acp:grok-pvtest/grok-4.7", true)
+	testing.expect(t, agent_defaults_model_favorite("claude-opus-5-5"))
+	testing.expect(t, agent_defaults_model_favorite("acp:grok-pvtest/grok-4.7"))
+	text := agent_defaults_encode_test()
+	testing.expect(t, strings.contains(text, `"favorite_models":["claude-opus-5-5","acp:grok-pvtest/grok-4.7"]`), text)
+
+	agent_defaults_reset_test()
+	testing.expect_value(t, len(agent_defaults_favorites()), 0)
+	agent_defaults_decode_test(text)
+	testing.expect(t, agent_defaults_model_favorite("claude-opus-5-5"))
+	testing.expect(t, agent_defaults_model_favorite("acp:grok-pvtest/grok-4.7"))
+	agent_defaults_set_model_favorite("claude-opus-5-5", false)
+	testing.expect(t, !agent_defaults_model_favorite("claude-opus-5-5"))
+	testing.expect(t, !strings.contains(agent_defaults_encode_test(), "claude-opus-5-5"))
 }
