@@ -336,13 +336,18 @@ oa_wake_daemon :: proc() {
 // ── HTTP token / device calls ───────────────────────────────────────────────
 
 Accounts_OAuth_Token :: struct {
-	access:     string,
-	refresh:    string,
-	token_type: string,
-	email:      string,
-	id_token:   string,
-	org_id:     string,
-	expires_in: int,
+	access:            string,
+	refresh:           string,
+	token_type:        string,
+	email:             string,
+	id_token:          string,
+	org_id:            string,
+	expires_in:        int,
+	subscription_type: string,
+	organization_type: string,
+	plan_display_name: string,
+	rate_limit_tier:   string,
+	seat_tier:         string,
 }
 
 Accounts_OAuth_Result_Kind :: enum u8 {Ok, Pending, Slow_Down, Denied, Expired, Failed}
@@ -479,6 +484,49 @@ oa_userinfo_email :: proc(cfg: Accounts_OAuth_Config, tok: ^Accounts_OAuth_Token
 }
 
 @(private = "file")
+oa_claude_profile :: proc(tok: ^Accounts_OAuth_Token) {
+	if len(tok.access) == 0 do return
+	headers := []string{
+		"Accept: application/json",
+		fmt.tprintf("Authorization: Bearer %s", tok.access),
+		"User-Agent: claude-cli/2.1.280 (external, cli)",
+		"anthropic-beta: oauth-2025-04-20",
+	}
+	r := mcpx_http("GET", "https://api.anthropic.com/api/oauth/profile", headers, "", 15)
+	defer mcpx_http_resp_destroy(&r)
+	if r.status != 200 || len(r.body) == 0 do return
+	v, err := json.parse(transmute([]u8)r.body, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := v.(json.Object)
+	if !is_o do return
+	if av, has := root["account"]; has {
+		if ao, is_ao := av.(json.Object); is_ao {
+			if len(tok.email) == 0 {
+				if em := json_obj_str(ao, "email", ""); len(em) > 0 do tok.email = strings.clone(em)
+			}
+		}
+	}
+	if ov, has := root["organization"]; has {
+		if oo, is_oo := ov.(json.Object); is_oo {
+			org_type := json_obj_str(oo, "organization_type", "")
+			if len(org_type) > 0 do tok.organization_type = strings.clone(org_type)
+			plan := json_obj_str(oo, "plan_display_name", "")
+			if len(plan) > 0 do tok.plan_display_name = strings.clone(plan)
+			rate := json_obj_str(oo, "rate_limit_tier", "")
+			if len(rate) > 0 do tok.rate_limit_tier = strings.clone(rate)
+			seat := json_obj_str(oo, "seat_tier", "")
+			if len(seat) > 0 do tok.seat_tier = strings.clone(seat)
+			switch strings.to_lower(org_type, context.temp_allocator) {
+			case "claude_pro":        tok.subscription_type = strings.clone("pro")
+			case "claude_max":        tok.subscription_type = strings.clone("max")
+			case "claude_team":       tok.subscription_type = strings.clone("team")
+			case "claude_enterprise": tok.subscription_type = strings.clone("enterprise")
+			}
+		}
+	}
+}
+
+@(private = "file")
 oa_fill_identity :: proc(cfg: Accounts_OAuth_Config, tok: ^Accounts_OAuth_Token) {
 	if len(tok.email) == 0 && cfg.provider != .OpenCode {
 		for token in ([?]string{tok.id_token, tok.access}) {
@@ -503,6 +551,7 @@ oa_fill_identity :: proc(cfg: Accounts_OAuth_Config, tok: ^Accounts_OAuth_Token)
 @(private = "file")
 oa_token_cleanup :: proc(tok: ^Accounts_OAuth_Token) {
 	delete(tok.access); delete(tok.refresh); delete(tok.token_type); delete(tok.email); delete(tok.id_token); delete(tok.org_id)
+	delete(tok.subscription_type); delete(tok.organization_type); delete(tok.plan_display_name); delete(tok.rate_limit_tier); delete(tok.seat_tier)
 	tok^ = {}
 }
 
@@ -542,12 +591,49 @@ oa_write_claude :: proc(slot: string, cfg: Accounts_OAuth_Config, tok: Accounts_
 		first = false
 		json_write_str(&sb, sc)
 	}
-	strings.write_string(&sb, `],"subscriptionType":"max"}}`)
+	strings.write_byte(&sb, ']')
+	if len(tok.subscription_type) > 0 {
+		strings.write_string(&sb, `,"subscriptionType":`)
+		json_write_str(&sb, tok.subscription_type)
+	}
+	if len(tok.rate_limit_tier) > 0 {
+		strings.write_string(&sb, `,"rateLimitTier":`)
+		json_write_str(&sb, tok.rate_limit_tier)
+	}
+	strings.write_string(&sb, `}}`)
 	if !accounts_write_slot_text(slot, ".credentials.json", strings.to_string(sb)) do return false
-	if len(tok.email) > 0 {
+	if len(tok.email) > 0 || len(tok.organization_type) > 0 || len(tok.plan_display_name) > 0 || len(tok.rate_limit_tier) > 0 || len(tok.seat_tier) > 0 {
 		jsb := strings.builder_make(context.temp_allocator)
-		strings.write_string(&jsb, `{"hasCompletedOnboarding":true,"oauthAccount":{"emailAddress":`)
-		json_write_str(&jsb, tok.email)
+		strings.write_string(&jsb, `{"hasCompletedOnboarding":true,"oauthAccount":{`)
+		first := true
+		if len(tok.email) > 0 {
+			strings.write_string(&jsb, `"emailAddress":`)
+			json_write_str(&jsb, tok.email)
+			first = false
+		}
+		if len(tok.organization_type) > 0 {
+			if !first do strings.write_byte(&jsb, ',')
+			strings.write_string(&jsb, `"organizationType":`)
+			json_write_str(&jsb, tok.organization_type)
+			first = false
+		}
+		if len(tok.plan_display_name) > 0 {
+			if !first do strings.write_byte(&jsb, ',')
+			strings.write_string(&jsb, `"planDisplayName":`)
+			json_write_str(&jsb, tok.plan_display_name)
+			first = false
+		}
+		if len(tok.rate_limit_tier) > 0 {
+			if !first do strings.write_byte(&jsb, ',')
+			strings.write_string(&jsb, `"organizationRateLimitTier":`)
+			json_write_str(&jsb, tok.rate_limit_tier)
+			first = false
+		}
+		if len(tok.seat_tier) > 0 {
+			if !first do strings.write_byte(&jsb, ',')
+			strings.write_string(&jsb, `"seatTier":`)
+			json_write_str(&jsb, tok.seat_tier)
+		}
 		strings.write_string(&jsb, `}}`)
 		_ = accounts_write_slot_text(slot, ".claude.json", strings.to_string(jsb))
 	}
@@ -940,6 +1026,7 @@ oa_run_auth_code :: proc(a: ^Acc_OAuth_Args, cfg: Accounts_OAuth_Config) {
 		}
 		defer oa_token_cleanup(&res.token)
 		oa_fill_identity(cfg, &res.token)
+		if a.provider == .Claude do oa_claude_profile(&res.token)
 		if !accounts_oauth_store_credential(a.provider, a.slot_dir, res.token) {
 			oa_reply(fd, 400, oa_html(false))
 			diri_fd_close(fd)

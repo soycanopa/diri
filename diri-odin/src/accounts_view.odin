@@ -74,7 +74,7 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Codex         = "Codex",
 		.Antigravity   = "Antigravity",
 		.Grok          = "Grok",
-		.OpenCode      = "OpenCode",
+		.OpenCode      = "OpenCode Go",
 		.Muse          = "Muse Code",
 		.MiniMax       = "MiniMax Code",
 		.Signing_In    = "Waiting for sign-in…",
@@ -103,7 +103,7 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Codex         = "Codex",
 		.Antigravity   = "Antigravity",
 		.Grok          = "Grok",
-		.OpenCode      = "OpenCode",
+		.OpenCode      = "OpenCode Go",
 		.Muse          = "Muse Code",
 		.MiniMax       = "MiniMax Code",
 		.Signing_In    = "Esperando inicio de sesión…",
@@ -132,7 +132,7 @@ ACC_STRINGS := [Locale][Acc_Str]string{
 		.Codex         = "Codex",
 		.Antigravity   = "Antigravity",
 		.Grok          = "Grok",
-		.OpenCode      = "OpenCode",
+		.OpenCode      = "OpenCode Go",
 		.Muse          = "Muse Code",
 		.MiniMax       = "MiniMax Code",
 		.Signing_In    = "正在等待登录…",
@@ -333,7 +333,21 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 				draw_agent_logo(dl, logo, rr.x + 22, name_r.y + 10, 14.0, a.has_login ? agent_logo_tint(logo, th) : th.text_muted)
 			}
 			if active do draw_ui_icon(dl, .Check, rr.x + 40, name_r.y + 10, 12.0, th.text)
-			draw_text_ellipsized(dl, a.name, name_r.x, name_r, name_r.w, 13.0, th.text, .Regular)
+			plan := a.has_login ? a.plan : ""
+			tag_w: f32 = 0
+			if len(plan) > 0 {
+				tag_w = min(measure_text(plan, 10.0, .Medium) + 12.0, 88.0)
+				if name_r.w < tag_w + 36.0 do tag_w = 0
+			}
+			name_w := max(20.0, name_r.w - (tag_w > 0 ? tag_w + 6.0 : 0))
+			draw_text_ellipsized(dl, a.name, name_r.x, name_r, name_w, 13.0, th.text, .Regular)
+			if tag_w > 0 {
+				tx := name_r.x + min(measure_text(a.name, 13.0, .Regular), name_w) + 6.0
+				if tx + tag_w > name_r.x + name_r.w do tx = name_r.x + name_r.w - tag_w
+				tr := Rect{tx, name_r.y + 2.0, tag_w, 16.0}
+				draw_rect(dl, tr, th.active_fill, 8.0, th.border, 1.0)
+				draw_text_center(dl, plan, tr, 10.0, th.text_secondary, .Medium)
+			}
 			if len(status) > 0 {
 				col := a.limited_until > now || !a.has_login ? th.text_secondary : th.text_muted
 				draw_text_ellipsized(dl, status, name_r.x, Rect{name_r.x, name_r.y + 21, rr.w - 50, 18}, rr.w - 50, 12.0, col, .Regular)
@@ -374,7 +388,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	// One add button per agent, with its brand icon, centered and wrapping cleanly when narrow.
-	add_ids := [7]Acc_Str{.Add_Claude, .Add_Codex, .Add_Antigravity, .Add_Grok, .Add_OpenCode, .Add_Muse, .Add_MiniMax}
+	add_ids := [7]Acc_Str{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}
 	add_provs := [7]Account_Provider{.Claude, .Codex, .Antigravity, .Grok, .OpenCode, .Muse, .MiniMax}
 	ADD_PAD :: f32(10.0)
 	ADD_LOGO :: f32(14.0)
@@ -409,9 +423,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			g_accp.add_r[k] = br
 			hov := is_top && rect_contains(br, mx, my)
 			draw_rect(dl, br, hov ? th.hover_fill : Color{0, 0, 0, 0}, 15.0, hov ? th.border_strong : th.border, 1.0)
-			if logo := account_provider_logo(add_provs[k]); logo >= 0 {
-				draw_agent_logo(dl, logo, br.x + ADD_PAD + ADD_LOGO * 0.5, br.y + 15.0, 13.0, agent_logo_tint(logo, th))
-			}
+			draw_ui_icon(dl, .Plus, br.x + ADD_PAD + ADD_LOGO * 0.5, br.y + 15.0, 12.0, th.text)
 			tx := br.x + ADD_PAD + ADD_LOGO + ADD_GAP
 			tw := max(0.0, br.w - (tx - br.x) - ADD_PAD)
 			draw_text_ellipsized(dl, atr(loc, add_ids[k]), tx, Rect{tx, br.y, tw, 30.0}, tw, 12.5, th.text, .Regular)

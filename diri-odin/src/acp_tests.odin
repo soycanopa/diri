@@ -438,7 +438,7 @@ test_acp_agent_model :: proc(t: ^testing.T) {
 	acp_test_turn(t, &d, "third")
 	testing.expect(t, acp_test_pump(&d, nil))
 	th = &d.state.threads[0]
-	testing.expect(t, strings.has_prefix(th.last_error, "OpenCode can't use broken/one"), th.last_error)
+	testing.expect(t, strings.has_prefix(th.last_error, "OpenCode Go can't use broken/one"), th.last_error)
 	testing.expect(t, !strings.contains(acp_test_read(log), `"session/prompt"`))
 }
 

@@ -3,7 +3,9 @@ package diri
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:path/filepath"
 import "core:strings"
+import "core:time"
 import "core:sync"
 
 // ── Accounts: several logins per agent, switched for every session ──────────
@@ -101,6 +103,7 @@ Account :: struct {
 	id:            string,
 	provider:      Account_Provider,
 	name:          string, // the login's email when known
+	plan:          string, // the subscription plan shown as a tag (Pro, Plus, Max...)
 	builtin:       bool,   // Claude: the login Claude uses with no store of its own
 	limited_until: i64,    // unix; the account hit a limit that resets then
 	ident:         string, // Codex: the account id the slot's auth.json names; Grok: user id/email (not secret)
@@ -301,7 +304,7 @@ accounts_new_slot :: proc(s: ^Accounts_Store, p: Account_Provider) -> ^Account {
 	case .Codex:  label = fmt.tprintf("Codex account %d", n)
 	case .Antigravity: label = fmt.tprintf("Antigravity account %d", n)
 	case .Grok:   label = fmt.tprintf("Grok account %d", n)
-	case .OpenCode: label = fmt.tprintf("OpenCode account %d", n)
+	case .OpenCode: label = fmt.tprintf("OpenCode Go account %d", n)
 	case .Muse:   label = fmt.tprintf("Muse Code account %d", n)
 	case .MiniMax: label = fmt.tprintf("MiniMax Code account %d", n)
 	}
@@ -575,25 +578,152 @@ accounts_grok_slot_auth :: proc(s: ^Accounts_Store, a: ^Account) -> ([]u8, bool)
 	return nil, false
 }
 
+// Turns provider plan ids into the short tag shown beside an account name.
+accounts_plan_label :: proc(raw: string) -> string {
+	t := strings.trim_space(raw)
+	if len(t) == 0 do return ""
+	low := strings.to_lower(t, context.temp_allocator)
+	switch low {
+	case "claude_pro", "pro":                    return "Pro"
+	case "claude_max", "max":                    return "Max"
+	case "claude_team", "team":                  return "Team"
+	case "claude_enterprise", "enterprise":      return "Enterprise"
+	case "claude_free", "free":                  return "Free"
+	case "claude_ultra", "ultra":                return "Ultra"
+	case "chatgpt_plus", "plus":                 return "Plus"
+	case "chatgpt_business", "business":         return "Business"
+	case "edu", "education":                     return "Edu"
+	case "premium":                              return "Premium"
+	case "supergrok", "super_grok":              return "Super Grok"
+	case "supergrok_heavy", "heavy":             return "Heavy"
+	case "go":                                   return "Go"
+	case "coding plan", "coding_plan":           return "Coding Plan"
+	case "default_claude_max_20x":               return "Ultra"
+	case "default_claude_max_5x":                return "Max"
+	case "default_claude_ai":                    return "Pro"
+	}
+	return t
+}
+
+accounts_claude_oauth_plan :: proc(oo: json.Object) -> string {
+	for key in ([?]string{"planDisplayName", "subscriptionType", "organizationType", "seatTier"}) {
+		v := json_obj_str(oo, key, "")
+		if len(v) > 0 do return accounts_plan_label(v)
+	}
+	if v := json_obj_str(oo, "organizationRateLimitTier", ""); len(v) > 0 do return accounts_plan_label(v)
+	return ""
+}
+
+accounts_claude_json_plan :: proc(path: string) -> string {
+	data, ok := acc_read_regular(path, 8 << 20)
+	if !ok do return ""
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return ""
+	root, is_o := val.(json.Object)
+	if !is_o do return ""
+	ov, has := root["oauthAccount"]
+	if !has do return ""
+	oo, is_oo := ov.(json.Object)
+	if !is_oo do return ""
+	return accounts_claude_oauth_plan(oo)
+}
+
+accounts_claude_creds_plan :: proc(path: string) -> string {
+	data, ok := acc_read_regular(path)
+	if !ok do return ""
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return ""
+	root, is_o := val.(json.Object)
+	if !is_o do return ""
+	ov, has := root["claudeAiOauth"]
+	if !has do return ""
+	oo, is_oo := ov.(json.Object)
+	if !is_oo do return ""
+	for key in ([?]string{"subscriptionType", "rateLimitTier"}) {
+		v := json_obj_str(oo, key, "")
+		if len(v) > 0 do return accounts_plan_label(v)
+	}
+	return ""
+}
+
+accounts_claude_slot_plan :: proc(s: ^Accounts_Store, a: ^Account) -> string {
+	dir := accounts_slot_dir(s, a)
+	plan := accounts_claude_json_plan(fmt.tprintf("%s/.claude.json", dir))
+	if len(plan) == 0 do plan = accounts_claude_creds_plan(fmt.tprintf("%s/.credentials.json", dir))
+	return plan
+}
+
+accounts_codex_plan :: proc(data: []u8) -> string {
+	val, err := json.parse(data, allocator = context.temp_allocator)
+	if err != .None do return ""
+	root, is_o := val.(json.Object)
+	if !is_o do return ""
+	tv, has := root["tokens"]
+	if !has do return ""
+	toks, is_t := tv.(json.Object)
+	if !is_t do return ""
+	for key in ([?]string{"id_token", "access_token"}) {
+		o, ok := accounts_oauth_jwt_claims(json_obj_str(toks, key, ""))
+		if !ok do continue
+		plan := json_obj_str(o, "chatgpt_plan_type", "")
+		if len(plan) == 0 do plan = json_obj_str(o, "plan_type", "")
+		if len(plan) == 0 do plan = json_obj_str(o, "planType", "")
+		if len(plan) == 0 {
+			if av, has_a := o["https://api.openai.com/auth"]; has_a {
+				if ao, is_ao := av.(json.Object); is_ao {
+					plan = json_obj_str(ao, "chatgpt_plan_type", "")
+					if len(plan) == 0 do plan = json_obj_str(ao, "plan_type", "")
+				}
+			}
+		}
+		if len(plan) > 0 {
+			label := accounts_plan_label(plan)
+			if len(label) > 0 do return label
+		}
+	}
+	return ""
+}
+
+accounts_grok_plan_probe :: proc(s: ^Accounts_Store, a: ^Account) -> string {
+	when ODIN_TEST do return ""
+	bin := cli_find_bin("grok", wait_shell = true)
+	if len(bin) == 0 do return ""
+	env := []string{fmt.tprintf("GROK_AUTH_PATH=%s/auth.json", accounts_slot_dir(s, a))}
+	text, ok := models_run_capture({bin, "about"}, "", diri_ensure_data_dir(), filepath.dir(bin), 5 * time.Second, env)
+	if !ok || len(text) == 0 do return ""
+	rest := text
+	for raw in strings.split_lines_iterator(&rest) {
+		line := strings.trim_space(raw)
+		if !strings.has_prefix(line, "Subscription Tier") do continue
+		val := strings.trim_space(line[len("Subscription Tier"):])
+		if len(val) > 0 do return accounts_plan_label(val)
+	}
+	return ""
+}
+
 // Re-reads which accounts have a login and whose it is. Cheap: a few small files.
 accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 	home := accounts_home(s)
 	for &a in s.accounts {
 		email := ""
+		plan := ""
 		has := false
-		#partial switch a.provider { // ACP agents have no Diri-managed accounts
+		switch a.provider {
 		case .Claude:
 			if a.builtin {
 				email, has = accounts_claude_email(fmt.tprintf("%s/.claude.json", home))
+				plan = accounts_claude_json_plan(fmt.tprintf("%s/.claude.json", home))
 			} else {
 				email, has = accounts_claude_slot_email(s, &a)
 				if !has && len(a.store) > 0 do email, has = diri1_claude_store_identity(a.store) // diri1_accounts.odin
+				plan = accounts_claude_slot_plan(s, &a)
 			}
 		case .Codex:
 			if data, ok := acc_read_regular(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, &a))); ok {
 				id, em := accounts_codex_identity(data)
 				has = true
 				email = em
+				plan = accounts_codex_plan(data)
 				if len(id) > 0 && id != a.ident {
 					delete(a.ident)
 					a.ident = strings.clone(id)
@@ -624,17 +754,25 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 					}
 				}
 			}
+			if has && len(a.plan) == 0 do plan = accounts_grok_plan_probe(s, &a)
 		case .OpenCode:
 			email, has = accounts_opencode_slot_identity(s, &a)
+			if has do plan = "Go"
 		case .Muse:
 			email, has = accounts_muse_slot_identity(s, &a)
 		case .MiniMax:
 			email, has = accounts_minimax_slot_identity(s, &a)
+			if has do plan = "Coding Plan"
 		}
 		if has != a.has_login {a.has_login = has; changed = true}
 		if len(email) > 0 && email != a.name && !a.named {
 			delete(a.name)
 			a.name = strings.clone(email)
+			changed = true
+		}
+		if len(plan) > 0 && plan != a.plan {
+			delete(a.plan)
+			a.plan = strings.clone(plan)
 			changed = true
 		}
 	}
@@ -663,6 +801,10 @@ accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_client
 		json_write_str(sb, account_provider_name(a.provider))
 		strings.write_string(sb, ",\"name\":")
 		json_write_str(sb, a.name)
+		if len(a.plan) > 0 {
+			strings.write_string(sb, ",\"plan\":")
+			json_write_str(sb, a.plan)
+		}
 		if a.builtin do strings.write_string(sb, ",\"builtin\":true")
 		if a.limited_until > 0 do fmt.sbprintf(sb, ",\"limited_until\":%d", a.limited_until)
 		if a.has_login do strings.write_string(sb, ",\"has_login\":true")
@@ -721,7 +863,7 @@ accounts_write_json :: proc(sb: ^strings.Builder, s: ^Accounts_Store, for_client
 
 accounts_clear :: proc(s: ^Accounts_Store) {
 	for &a in s.accounts {
-		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id)
+		delete(a.id); delete(a.name); delete(a.plan); delete(a.ident); delete(a.store); delete(a.diri1_id)
 	}
 	clear(&s.accounts)
 	for d in s.diri1_done do delete(d)
@@ -758,6 +900,7 @@ accounts_parse_obj :: proc(s: ^Accounts_Store, root: json.Object) {
 					id            = strings.clone(id),
 					provider      = p,
 					name          = strings.clone(json_obj_str(o, "name", "")),
+					plan          = strings.clone(json_obj_str(o, "plan", "")),
 					builtin       = json_obj_bool(o, "builtin", false),
 					limited_until = json_obj_i64(o, "limited_until", 0),
 					ident         = strings.clone(json_obj_str(o, "ident", "")),
@@ -989,7 +1132,7 @@ accounts_remove :: proc(s: ^Accounts_Store, id: string) -> bool {
 		if a.id != id do continue
 		p := a.provider
 		was_active := s.active[p] == id
-		delete(a.id); delete(a.name); delete(a.ident); delete(a.store); delete(a.diri1_id)
+		delete(a.id); delete(a.name); delete(a.plan); delete(a.ident); delete(a.store); delete(a.diri1_id)
 		ordered_remove(&s.accounts, i)
 		accounts_host_clear_account(s, id)
 		if was_active {

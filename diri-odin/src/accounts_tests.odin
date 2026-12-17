@@ -424,7 +424,7 @@ test_accounts_oauth_provider_slots :: proc(t: ^testing.T) {
 	oc_blank := accounts_new_slot(&s, .OpenCode)
 	muse_blank := accounts_new_slot(&s, .Muse)
 	mm_blank := accounts_new_slot(&s, .MiniMax)
-	testing.expect_value(t, oc_blank.name, "OpenCode account 2")
+	testing.expect_value(t, oc_blank.name, "OpenCode Go account 2")
 	testing.expect_value(t, muse_blank.name, "Muse Code account 2")
 	testing.expect_value(t, mm_blank.name, "MiniMax Code account 2")
 
@@ -452,4 +452,63 @@ test_accounts_oauth_provider_slots :: proc(t: ^testing.T) {
 		for x in av do if string(x) == c.want do found = true
 		testing.expect(t, found, c.want)
 	}
+}
+
+@(test)
+test_accounts_plan_tags_and_roundtrip :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	for c in ([?]struct{raw, want: string}{
+		{"claude_pro", "Pro"},
+		{"claude_max", "Max"},
+		{"plus", "Plus"},
+		{"pro", "Pro"},
+		{"default_claude_max_20x", "Ultra"},
+		{"Premium", "Premium"},
+		{"coding_plan", "Coding Plan"},
+	}) {
+		testing.expect_value(t, accounts_plan_label(c.raw), c.want)
+	}
+	s: Accounts_Store
+	dir := at_store(&s, "plans")
+	defer at_free(&s, dir)
+	at_write(fmt.tprintf("%s/.claude.json", s.home), `{"oauthAccount":{"emailAddress":"me@test.dev","organizationType":"claude_pro"}}`)
+	cl := accounts_new_entry(&s, .Claude, "Default login", true)
+	_ = accounts_refresh(&s)
+	testing.expect_value(t, cl.plan, "Pro")
+
+	slot_cl := accounts_new_slot(&s, .Claude)
+	cl_id := strings.clone(slot_cl.id)
+	at_write(fmt.tprintf("%s/.claude.json", accounts_slot_dir(&s, slot_cl)), `{"oauthAccount":{"emailAddress":"two@test.dev","planDisplayName":"Ultra"}}`)
+	at_write(fmt.tprintf("%s/.credentials.json", accounts_slot_dir(&s, slot_cl)), `{"claudeAiOauth":{"accessToken":"fake","subscriptionType":"max"}}`)
+	_ = accounts_refresh(&s)
+	testing.expect_value(t, accounts_find(&s, cl_id).plan, "Ultra")
+
+	slot_cx := accounts_new_slot(&s, .Codex)
+	cx_id := strings.clone(slot_cx.id)
+	at_write(fmt.tprintf("%s/auth.json", accounts_slot_dir(&s, slot_cx)), `{"tokens":{"id_token":"eyJhbGciOiJub25lIn0.eyJjaGF0Z3B0X3BsYW5fdHlwZSI6InBsdXMifQ.sig","access_token":"eyJhbGciOiJub25lIn0.eyJodHRwczovL2FwaS5vcGVuYWkuY29tL2F1dGgiOnsiY2hhdGdwdF9wbGFuX3R5cGUiOiJwcm8ifX0.sig","account_id":"acct-1"}}`)
+	_ = accounts_refresh(&s)
+	testing.expect_value(t, accounts_find(&s, cx_id).plan, "Plus")
+
+	// Claude OAuth writer stores the profile plan instead of inventing Max.
+	slot_oa := accounts_new_slot(&s, .Claude)
+	oa_id := strings.clone(slot_oa.id)
+	tok := Accounts_OAuth_Token{
+		access = "a", refresh = "r", email = "oauth@test.dev", expires_in = 3600,
+		subscription_type = "pro", organization_type = "claude_pro", plan_display_name = "Pro",
+	}
+	testing.expect(t, accounts_oauth_store_credential(.Claude, accounts_slot_dir(&s, slot_oa), tok))
+	_ = accounts_refresh(&s)
+	testing.expect_value(t, accounts_find(&s, oa_id).plan, "Pro")
+	creds := at_read(fmt.tprintf("%s/.credentials.json", accounts_slot_dir(&s, accounts_find(&s, oa_id))))
+	testing.expect(t, strings.contains(creds, `"subscriptionType":"pro"`) && !strings.contains(creds, `"subscriptionType":"max"`), creds)
+
+	// Plan survives save/load and is part of the client event.
+	testing.expect(t, accounts_save(&s))
+	n: Accounts_Store
+	n.home = s.home
+	accounts_load(&n, s.dir)
+	defer {accounts_clear(&n); delete(n.accounts); delete(n.dir)}
+	testing.expect_value(t, accounts_find(&n, cx_id).plan, "Plus")
+	ev := accounts_build_event(&s)
+	testing.expect(t, strings.contains(ev, `"plan":"Ultra"`) && strings.contains(ev, `"plan":"Plus"`), ev)
 }
