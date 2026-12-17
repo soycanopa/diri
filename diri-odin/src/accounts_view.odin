@@ -22,7 +22,7 @@ Accounts_Page :: struct {
 	drawn_at:  time.Tick,
 	asked_at:  time.Tick,
 	signin_r:  [ACC_ROWS_MAX]Rect, // "Sign in again" on an account from Diri 1.0 that has no login
-	grok_login_seen: bool, // refresh Grok's model list once its login appears
+	agent_login_seen: [4]bool, // Grok, OpenCode, Muse Code, MiniMax: refresh their model lists once a login appears
 }
 
 g_accp: Accounts_Page
@@ -261,12 +261,22 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 		diri_os_open_url(strings.clone_to_cstring(u, context.temp_allocator))
 	}
 	if len(g_accounts_view.pending_signin) > 0 do accounts_open_signin(app)
-	grok_ready := false
-	for &a in s.accounts do if a.provider == .Grok && a.has_login do grok_ready = true
-	if grok_ready && !g_accp.grok_login_seen && acp_models_needs_refresh("grok-build") {
-		models_refresh_maybe(force = true) // Grok lists its models only while signed in
+	agent_ready: [4]bool
+	for &a in s.accounts do if a.has_login {
+		switch a.provider {
+		case .Grok: agent_ready[0] = true
+		case .OpenCode: agent_ready[1] = true
+		case .Muse: agent_ready[2] = true
+		case .MiniMax: agent_ready[3] = true
+		case .Claude, .Codex, .Antigravity:
+		}
 	}
-	g_accp.grok_login_seen = grok_ready
+	refresh_agents := false
+	for i in 0 ..< len(agent_ready) {
+		if agent_ready[i] && !g_accp.agent_login_seen[i] do refresh_agents = true
+	}
+	g_accp.agent_login_seen = agent_ready
+	if refresh_agents do models_refresh_maybe(force = true) // ACP models appear once their login is stored
 
 	g_accp.add_r = {}
 	g_accp.count = 0
@@ -277,6 +287,10 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	y := pane_r.y + 62
+	if len(g_accounts_view.oauth_error) > 0 {
+		draw_text_ellipsized(dl, g_accounts_view.oauth_error, px, Rect{px, y, pw, 20}, pw, 12.5, th.text, .Regular)
+		y += 26
+	}
 	g_accp.rotate_r = {}
 	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Antigravity) >= 2 || accounts_count(s, .Grok) >= 2 || accounts_count(s, .OpenCode) >= 2 || accounts_count(s, .Muse) >= 2 || accounts_count(s, .MiniMax) >= 2 {
 		rt := atr(loc, .Rotate)
@@ -404,10 +418,6 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			bx += br.w + ADD_SPACE
 		}
 		y += 38
-	}
-	if len(g_accounts_view.oauth_error) > 0 {
-		draw_text_ellipsized(dl, g_accounts_view.oauth_error, px, Rect{px, y + 4, pw, 20}, pw, 12.0, th.text_secondary, .Regular)
-		y += 28
 	}
 	return
 }

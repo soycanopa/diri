@@ -528,7 +528,10 @@ acp_take_models :: proc(job: ^Daemon_Job, res: json.Object) -> bool {
 	r := job.acp
 	if r.provider != .Acp do return true
 	c := acp_model_choice(res)
-	acp_models_keep(strings.trim_prefix(r.agent, ACP_MODEL_PREFIX), c.models[:])
+	agent_id := strings.trim_prefix(r.agent, ACP_MODEL_PREFIX)
+	if acp_models_should_keep_session(agent_id, len(acp_models(agent_id)), len(c.models)) {
+		acp_models_keep(agent_id, c.models[:])
+	}
 	acp_take_effort(r, res, c.current, is_default = r.use_fresh && len(r.set_model) == 0)
 	if len(r.set_model) == 0 do return true
 	if c.way == .None && r.use_fresh { // a session it loaded may simply not repeat them

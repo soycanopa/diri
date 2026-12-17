@@ -810,6 +810,52 @@ models_probe_agy :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
 }
 
 @(private = "file")
+models_probe_muse :: proc() -> Model_Provider_Status {
+	m, has := acp_manifest_by_id("muse")
+	if !has do return .Unavailable
+	if len(acp_find_agent_bin(m, acp_search_dirs())) == 0 do return .Unavailable
+	root := strings.trim_space(os.get_env("XDG_DATA_HOME", context.temp_allocator))
+	if len(root) > 0 {
+		root = fmt.tprintf("%s/muse/model-catalog", root)
+	} else {
+		root = fmt.tprintf("%s/.local/share/muse/model-catalog", os.get_env("HOME", context.temp_allocator))
+	}
+	entries, err := os.read_all_directory_by_path(root, context.temp_allocator)
+	if err != nil do return .Empty
+	all := make([dynamic]Acp_Model, 0, 32, context.temp_allocator)
+	for e in entries {
+		if !strings.has_suffix(e.name, ".json") do continue
+		data, rerr := os.read_entire_file_from_path(e.fullpath, context.temp_allocator)
+		if rerr != nil do continue
+		part, ok := acp_models_parse_muse_catalog(string(data), context.temp_allocator)
+		if !ok do continue
+		for m in part {
+			dup := false
+			for x in all do if x.id == m.id {dup = true; break}
+			if !dup do append(&all, m)
+		}
+	}
+	if len(all) == 0 do return .Empty
+	acp_models_keep("muse", all[:], preserve_efforts = false)
+	return .Ok
+}
+
+@(private = "file")
+models_probe_minimax :: proc() -> Model_Provider_Status {
+	m, has := acp_manifest_by_id("minimax")
+	if !has do return .Unavailable
+	if len(acp_find_agent_bin(m, acp_search_dirs())) == 0 do return .Unavailable
+	root := strings.trim_space(os.get_env("MINIMAX_DATA_DIR", context.temp_allocator))
+	if len(root) == 0 do root = fmt.tprintf("%s/.minimax", os.get_env("HOME", context.temp_allocator))
+	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/config.yaml", root), context.temp_allocator)
+	if err != nil do return .Empty
+	out, ok := acp_models_parse_minimax_config(string(data), context.temp_allocator)
+	if !ok do return .Empty
+	acp_models_keep("minimax", out[:], preserve_efforts = false)
+	return .Ok
+}
+
+@(private = "file")
 models_refresh_work :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
@@ -844,6 +890,8 @@ models_refresh_work :: proc "c" (_: rawptr) {
 			}
 		}
 	}
+	_ = models_probe_muse()
+	_ = models_probe_minimax()
 	for p in Agent_Provider {
 		// A failed probe keeps the last real list rather than blanking the picker.
 		if status[p] == .Empty && prev.status[p] == .Ok {
@@ -902,8 +950,10 @@ models_refresh_maybe :: proc(force := false) {
 	b := models_bank()
 	opencode_stale := model_index_by_id("acp:opencode") >= 0 && acp_models_needs_refresh("opencode")
 	pi_stale := model_index_by_id("acp:pi") >= 0 && acp_models_needs_refresh("pi")
-	grok_stale := model_index_by_id("acp:grok-build") >= 0 && acp_models_needs_refresh("grok-build")
-	if !force && !opencode_stale && !pi_stale && !grok_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
+	grok_stale := model_index_by_id("acp:grok-build") >= 0 && (acp_models_needs_refresh("grok-build") || len(acp_models("grok-build")) <= 1)
+	muse_stale := model_index_by_id("acp:muse") >= 0 && acp_models_needs_refresh("muse")
+	minimax_stale := model_index_by_id("acp:minimax") >= 0 && acp_models_needs_refresh("minimax")
+	if !force && !opencode_stale && !pi_stale && !grok_stale && !muse_stale && !minimax_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
 	g_model_refresh_last_attempt = now
 	g_model_refresh_in_flight = true
 	diri_os_dispatch_async_bg(models_refresh_work, models_refresh_done, nil)

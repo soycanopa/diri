@@ -16,6 +16,7 @@ import "base:runtime"
 import "core:encoding/json"
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strings"
 import "core:sync"
 import "core:testing"
@@ -541,6 +542,275 @@ acp_models_keep_grok :: proc(agent_id, text: string) {
 	acp_models_keep(agent_id, out[:])
 }
 
+// ── Muse Code and MiniMax Code catalogs ─────────────────────────────────────
+
+// Muse Code's cached provider catalog (`.../muse/model-catalog/*.json`): hidden rows are not
+// offered, visible rows carry the model id, label and reasoning tiers the ACP session lists.
+acp_models_parse_muse_catalog :: proc(text: string, allocator := context.temp_allocator) -> (out: [dynamic]Acp_Model, ok: bool) {
+	out = make([dynamic]Acp_Model, 0, 16, allocator)
+	val, err := json.parse(transmute([]u8)text, allocator = context.temp_allocator)
+	if err != .None do return
+	root, is_o := val.(json.Object)
+	if !is_o do return
+	rv, has := root["rows"]
+	if !has do return
+	rows, is_a := rv.(json.Array)
+	if !is_a do return
+	for item in rows {
+		o, is_row := item.(json.Object)
+		if !is_row do continue
+		if strings.equal_fold(json_obj_str(o, "visibility", "visible"), "hidden") do continue
+		id := json_obj_str(o, "model_id", "")
+		if len(id) == 0 do continue
+		dup := false
+		for m in out do if m.id == id {dup = true; break}
+		if dup do continue
+		name := json_obj_str(o, "display_label", id)
+		eff := Effort_Set{}
+		if ev, has_e := o["reasoning_effort_variants"]; has_e {
+			if arr, is_a := ev.(json.Array); is_a {
+				for eitem in arr {
+					tier := ""
+					if eo, is_eo := eitem.(json.Object); is_eo {
+						tier = json_obj_str(eo, "tier", "")
+					} else if es, is_es := eitem.(json.String); is_es {
+						tier = string(es)
+					}
+					if e, ok_e := effort_parse(tier); ok_e do eff += {e}
+				}
+			}
+		}
+		append(&out, Acp_Model{id = strings.clone(id, allocator), name = strings.clone(name, allocator), efforts = eff})
+	}
+	return out, len(out) > 0
+}
+
+@(private = "file")
+MM_Model_State :: struct {
+	id, name:        string,
+	disabled:        bool,
+	variants:        [dynamic]string,
+	variant_dead:    [dynamic]bool,
+	thinking_mode:   string,
+	efforts:         Effort_Set,
+}
+
+@(private = "file")
+yaml_indent :: proc(raw: string) -> int {
+	n := 0
+	for n < len(raw) && raw[n] == ' ' do n += 1
+	return n
+}
+
+@(private = "file")
+yaml_kv :: proc(raw: string) -> (indent: int, key, value: string, ok: bool) {
+	line := strings.trim_right(raw, " \t\r")
+	indent = yaml_indent(line)
+	t := line[indent:]
+	if len(t) == 0 || t[0] == '#' || t[0] == '-' do return 0, "", "", false
+	colon := -1
+	in_s, in_d := false, false
+	for i in 0 ..< len(t) {
+		c := t[i]
+		if c == '\'' && !in_d {
+			in_s = !in_s
+		} else if c == '"' && !in_s {
+			in_d = !in_d
+		} else if c == ':' && !in_s && !in_d {
+			colon = i
+			break
+		}
+	}
+	if colon <= 0 do return 0, "", "", false
+	key = strings.trim_space(t[:colon])
+	value = strings.trim_space(t[colon + 1:])
+	if len(value) > 0 && value[0] == '#' do value = ""
+	if len(value) >= 2 && ((value[0] == '"' && value[len(value) - 1] == '"') || (value[0] == '\'' && value[len(value) - 1] == '\'')) {
+		value = value[1 : len(value) - 1]
+	}
+	return indent, key, value, true
+}
+
+@(private = "file")
+yaml_scalar :: proc(raw: string) -> string {
+	v := strings.trim_space(raw)
+	if len(v) >= 2 && ((v[0] == '"' && v[len(v) - 1] == '"') || (v[0] == '\'' && v[len(v) - 1] == '\'')) do v = v[1 : len(v) - 1]
+	return v
+}
+
+// MiniMax Code's `~/.minimax/config.yaml` models under provider.minimax.models, expanded the way
+// its ACP config option names them: provider/model plus `#none-thinking` / `#thinking` when the
+// model exposes both variants.
+acp_models_parse_minimax_config :: proc(text: string, allocator := context.temp_allocator) -> (out: [dynamic]Acp_Model, ok: bool) {
+	out = make([dynamic]Acp_Model, 0, 16, allocator)
+	lines := strings.split(text, "\n", context.temp_allocator)
+	provider_line := -1
+	for raw, i in lines {
+		if strings.trim_space(raw) != "provider:" do continue
+		if yaml_indent(raw) == 0 {
+			provider_line = i
+			break
+		}
+	}
+	if provider_line < 0 do return
+	minimax_line := -1
+	for i in provider_line + 1 ..< len(lines) {
+		raw := lines[i]
+		trimmed := strings.trim_space(raw)
+		if len(trimmed) == 0 || trimmed[0] == '#' do continue
+		ind, key, val, is_kv := yaml_kv(raw)
+		if !is_kv {
+			if yaml_indent(raw) <= 0 do break
+			continue
+		}
+		if ind <= 0 do break
+		if key == "minimax" && len(val) == 0 {
+			minimax_line = i
+			break
+		}
+	}
+	if minimax_line < 0 do return
+	minimax_indent := yaml_indent(lines[minimax_line])
+	models_line := -1
+	for i in minimax_line + 1 ..< len(lines) {
+		raw := lines[i]
+		trimmed := strings.trim_space(raw)
+		if len(trimmed) == 0 || trimmed[0] == '#' do continue
+		ind := yaml_indent(raw)
+		if ind <= minimax_indent do break
+		_, key, val, is_kv := yaml_kv(raw)
+		if is_kv && key == "models" && len(val) == 0 {
+			models_line = i
+			break
+		}
+	}
+	if models_line < 0 do return
+	models_indent := yaml_indent(lines[models_line])
+	cfgs := make([dynamic]MM_Model_State, 0, 8, context.temp_allocator)
+	cur: MM_Model_State
+	have_cur := false
+	model_indent := -1
+	prop := ""
+	prop_indent := -1
+	effort_indent := -1
+	for i in models_line + 1 ..< len(lines) {
+		raw := lines[i]
+		trimmed := strings.trim_space(raw)
+		if len(trimmed) == 0 || trimmed[0] == '#' do continue
+		ind := yaml_indent(raw)
+		if ind <= models_indent {
+			if have_cur do append(&cfgs, cur)
+			have_cur = false
+			break
+		}
+		if strings.has_prefix(trimmed, "-") && effort_indent >= 0 && ind > effort_indent {
+			val := yaml_scalar(strings.trim_space(trimmed[1:]))
+			if e, ok_e := effort_parse(val); ok_e do cur.efforts += {e}
+			continue
+		}
+		k_ind, key, val, is_kv := yaml_kv(raw)
+		if !is_kv do continue
+		if model_indent < 0 do model_indent = k_ind
+		if k_ind == model_indent {
+			if have_cur do append(&cfgs, cur)
+			cur = MM_Model_State{
+				id           = key,
+				disabled     = false,
+				variants     = make([dynamic]string, 0, 4, context.temp_allocator),
+				variant_dead = make([dynamic]bool, 0, 4, context.temp_allocator),
+			}
+			have_cur = true
+			prop = ""
+			prop_indent = -1
+			effort_indent = -1
+			continue
+		}
+		if !have_cur do continue
+		if k_ind == model_indent + 2 {
+			prop = key
+			prop_indent = k_ind
+			effort_indent = -1
+			switch key {
+			case "name": cur.name = val
+			case "enabled": if val == "false" do cur.disabled = true
+			case "variants":
+				clear(&cur.variants)
+				clear(&cur.variant_dead)
+			case:
+			}
+			continue
+		}
+		if k_ind <= model_indent + 2 do continue
+		switch prop {
+		case "variants":
+			if k_ind == prop_indent + 2 && len(val) == 0 {
+				append(&cur.variants, key)
+				append(&cur.variant_dead, false)
+			} else if len(cur.variants) > 0 && key == "disabled" && val == "true" {
+				cur.variant_dead[len(cur.variants) - 1] = true
+			}
+		case "thinking_config":
+			if k_ind == prop_indent + 2 && key == "mode" do cur.thinking_mode = val
+		case "thinking":
+			if key == "effortOptions" {
+				effort_indent = k_ind
+			}
+		}
+	}
+	if have_cur do append(&cfgs, cur)
+	for cfg in cfgs {
+		if cfg.disabled || len(cfg.id) == 0 do continue
+		display := len(cfg.name) > 0 ? cfg.name : cfg.id
+		vs := make([dynamic]string, 0, 4, context.temp_allocator)
+		for v, vi in cfg.variants {
+			if vi < len(cfg.variant_dead) && cfg.variant_dead[vi] do continue
+			mapped := v == "none-thinking" ? "" : v
+			dup := false
+			for have in vs do if have == mapped {dup = true; break}
+			if !dup do append(&vs, mapped)
+		}
+		items := make([dynamic]string, 0, 4, context.temp_allocator)
+		mode := strings.to_lower(strings.trim_space(cfg.thinking_mode), context.temp_allocator)
+		switch mode {
+		case "forced_on":
+			for v in vs do if len(v) > 0 do append(&items, v)
+			if len(items) == 0 do append(&items, "thinking")
+		case "forced_off":
+			for v in vs do if v != "thinking" do append(&items, v)
+			if len(items) == 0 do append(&items, "")
+		case "hidden":
+			for v in vs do if len(v) > 0 && v != "thinking" do append(&items, v)
+			if len(items) == 0 do append(&items, "")
+		case:
+			if len(vs) > 0 do append(&items, ..vs[:])
+		}
+		many := len(items) > 1
+		if len(items) == 0 do append(&items, "")
+		for v in items {
+			id := fmt.aprintf("minimax/%s", cfg.id, allocator = allocator)
+			name := strings.clone(display, allocator)
+			if many {
+				suffix := len(v) > 0 ? v : "none-thinking"
+				id = fmt.aprintf("minimax/%s#%s", cfg.id, suffix, allocator = allocator)
+				if len(v) > 0 do name = fmt.aprintf("%s · %s", display, v, allocator = allocator)
+			}
+			dup := false
+			for m in out do if m.id == id {dup = true; break}
+			if dup do continue
+			append(&out, Acp_Model{id = id, name = name, efforts = cfg.efforts})
+		}
+	}
+	return out, len(out) > 0
+}
+
+// A session's model list normally wins, but a probe-owned agent that already has a richer list
+// (for example `grok models` before a loaded session narrows to one variant) keeps it.
+acp_models_should_keep_session :: proc(agent_id: string, old_n, new_n: int) -> bool {
+	if new_n == 0 do return false
+	if old_n > new_n && (agent_id == "grok-build" || agent_id == "muse" || agent_id == "minimax") do return false
+	return true
+}
+
 // ── Names ────────────────────────────────────────────────────────────────────
 
 // "OpenCode/Big Pickle" -> "Big Pickle", and who serves it: "OpenCode".
@@ -697,4 +967,70 @@ test_acp_models_grok_list :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(acp_models("grok-vtest")), 4)
 	acp_models_keep_grok("grok-vtest", "You are not authenticated.\n\nAvailable models:\n  * default (default)\n")
 	testing.expect_value(t, len(acp_models("grok-vtest")), 4)
+}
+
+
+@(test)
+test_acp_models_muse_catalog_and_minimax_config :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	muse := `{"schema_version":3,"provider_id":"meta","profile_id":"tbh","rows":[
+		{"model_id":"assetgen-nano-1.0","display_label":"AssetGen Nano","visibility":"hidden"},
+		{"model_id":"muse-wonder-1.0","display_label":"Muse Wonder 1.0","visibility":"visible","reasoning_effort_variants":[{"tier":"low"},{"tier":"high"}]},
+		{"model_id":"muse-ember-1.1","display_label":"Muse Ember 1.1","visibility":"visible","reasoning_effort_variants":[{"tier":"medium"}]}
+	]}`
+	mm, mok := acp_models_parse_muse_catalog(muse, context.temp_allocator)
+	testing.expect(t, mok && len(mm) == 2 && mm[0].id == "muse-wonder-1.0" && mm[0].name == "Muse Wonder 1.0" && mm[0].efforts == {.Low, .High} && mm[1].id == "muse-ember-1.1", "muse catalog")
+
+	cfg := `logLevel: info
+provider:
+  minimax:
+    name: MiniMax
+    models:
+      MiniMax-M3:
+        name: M3
+        variants:
+          none-thinking:
+            thinking:
+              type: disabled
+          thinking:
+            thinking:
+              type: adaptive
+        thinking_config:
+          mode: switchable
+      MiniMax-M3.1-Flash:
+        name: M3.1-Flash
+        variants:
+          none-thinking: {}
+          thinking: {}
+        thinking:
+          effortOptions:
+            - low
+            - high
+        thinking_config:
+          mode: forced_on
+      Disabled-Model:
+        name: Off
+        enabled: false
+      MiniMax-M4:
+        name: M4
+    custom_provider:
+      other:
+        models:
+          Wrong:
+            name: Nope
+`
+	out, ok := acp_models_parse_minimax_config(cfg, context.temp_allocator)
+	testing.expect(t, ok && len(out) == 4, "minimax models")
+	ids := make([dynamic]string, 0, 8, context.temp_allocator)
+	for m in out do append(&ids, m.id)
+	testing.expect(t, slice.contains(ids[:], "minimax/MiniMax-M3#none-thinking") && slice.contains(ids[:], "minimax/MiniMax-M3#thinking"), "switchable variants")
+	testing.expect(t, slice.contains(ids[:], "minimax/MiniMax-M3.1-Flash") && slice.contains(ids[:], "minimax/MiniMax-M4"), "plain models")
+	testing.expect(t, !slice.contains(ids[:], "minimax/Disabled-Model") && !slice.contains(ids[:], "minimax/Wrong"), "disabled and other blocks skipped")
+	for m in out {
+		if m.id == "minimax/MiniMax-M3.1-Flash" do testing.expect(t, m.efforts == {.Low, .High} && m.name == "M3.1-Flash", "efforts and name")
+		if m.id == "minimax/MiniMax-M3#thinking" do testing.expect_value(t, m.name, "M3 · thinking")
+	}
+	testing.expect(t, !acp_models_should_keep_session("grok-build", 30, 1), "rich grok list kept over one-variant session")
+	testing.expect(t, acp_models_should_keep_session("grok-build", 30, 31), "newer session list kept")
+	testing.expect(t, acp_models_should_keep_session("opencode", 2, 1), "other agents use session list")
 }
