@@ -17,7 +17,7 @@ struct Gateway: Codable, Equatable, Identifiable, Sendable {
 
     /// The fallback name before the gateway has introduced itself.
     static func provisionalName(for endpoint: DiriClient.Endpoint) -> String {
-        endpoint.baseURL.host ?? "Mac"
+        endpoint.isTailcat ? "Mac" : (endpoint.baseURL.host ?? "Mac")
     }
 }
 
@@ -167,7 +167,7 @@ enum GatewayStore {
     /// paired at the same address (a re-pair keeps its priority).
     static func adding(_ gateway: Gateway, to list: [Gateway]) -> [Gateway] {
         var list = list
-        if let index = list.firstIndex(where: { $0.endpoint.baseURL == gateway.endpoint.baseURL }) {
+        if let index = list.firstIndex(where: { $0.endpoint.identityKey == gateway.endpoint.identityKey }) {
             list[index].endpoint = gateway.endpoint
             list[index].name = gateway.name
         } else {

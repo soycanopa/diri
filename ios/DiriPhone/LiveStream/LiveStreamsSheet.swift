@@ -333,7 +333,7 @@ struct LiveStreamsSheet: View {
     private func openDiscovered(_ stream: DiscoveredLiveStream) {
         let gateway = model.liveGateway?.endpoint
         let candidates = stream.candidateEndpoints(
-            gatewayBaseURL: gateway?.baseURL,
+            gatewayBaseURL: model.liveGatewayBaseURL ?? gateway?.baseURL,
             gatewayToken: gateway?.token
         )
         guard !candidates.isEmpty else {

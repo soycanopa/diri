@@ -26,7 +26,7 @@ final class PreviewController: UIViewController, WKNavigationDelegate {
         relay = PreviewRelay(client: client, sessionID: sessionID)
         self.servers = servers
         self.server = server
-        gatewayHost = client.endpoint.baseURL.host
+        gatewayHost = client.baseURL.host
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .default()
         configuration.allowsInlineMediaPlayback = true

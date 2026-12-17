@@ -7,13 +7,14 @@ changes.
 
 The client talks to the phone gateway in Diri on the Mac
 ([`diri-odin/src/phone_*.odin`](../diri-odin/src/)), served by the Diri daemon over
-your Tailscale network. Turn it on and pair in Settings › Phone access. It uses
-port 7380 and the same pairing files as Diri 1.0's `diri-web`, so a phone paired
-with 1.0 stays paired.
+Diri's built-in Tailcat tunnel (userspace WireGuard, no Tailscale account or app).
+Tailscale remains available as a fallback in Settings › Phone access. Turn it on
+and pair in Settings › Phone access. It uses the same pairing files as Diri 1.0's
+`diri-web`, so the Mac data folder stays compatible.
 
 ```
-iPhone ──http──▶ Diri daemon (phone gateway) ──pty──▶ claude/codex
-       (tailnet)
+iPhone ──Tailcat──▶ Diri daemon (phone gateway) ──pty──▶ claude/codex
+       (WireGuard, direct or DERP fallback)
 ```
 
 Requests are stateless, so after the phone changes networks the next successful
@@ -25,7 +26,9 @@ The Xcode project is generated, not committed — edit `project.yml` instead.
 
 ```sh
 brew install xcodegen
-cd ios && xcodegen generate
+cd ios
+scripts/build-tailcatkit.sh   # builds the ignored Vendor/TailcatKit/CTailcat.xcframework (needs Go 1.27.4)
+xcodegen generate
 open DiriPhone.xcodeproj
 ```
 
@@ -39,30 +42,31 @@ xcodebuild -project DiriPhone.xcodeproj -scheme DiriPhone \
 ## Set up phone access (no terminal required)
 
 1. Install a signed Diri iPhone build. Distribution is described below.
-2. In Diri on the Mac, open **Settings → Phone access → Check this Mac**.
-   Follow the install/sign-in/connect guidance, then check again. Diri only
-   reads Tailscale's status; installation and VPN permissions stay in Tailscale.
-3. On the iPhone, Diri's first page links to Tailscale in the App Store: sign
-   in with the same account, allow the VPN configuration, and return to Diri.
-   No exit node, Tailscale SSH, router changes or commands are needed.
-4. On the Mac, **Enable phone access & show code**. On the phone, tap
-   **Scan pairing code**. Or choose **Copy link** on the Mac and **Paste link**
-   on the phone. A Tailscale network with its own access policy has to let the
-   phone reach the Mac. Connection is verified before saving credentials in Keychain.
-5. Keep Diri open and the Mac plugged in with its lid open. Diri prevents idle
+2. In Diri on the Mac, open **Settings → Phone access** and turn on
+   **Use Diri from your iPhone**. The default connection uses Diri's built-in
+   Tailcat tunnel: no Tailscale app, account or VPN permission is needed.
+3. On the iPhone, tap **Scan pairing code** and point it at the code on the
+   Mac, or choose **Copy link** on the Mac and **Paste link** on the phone.
+   Connection is verified before saving credentials in Keychain.
+4. Keep Diri open and the Mac plugged in with its lid open. Diri prevents idle
    sleep while access is enabled; closing the lid or explicitly sleeping still
    disconnects the phone. The display can turn off.
+5. If you prefer the old Tailscale path, turn on **Use Tailscale instead** in
+   Settings › Phone access, install Tailscale on both devices, sign in with the
+   same account, then scan the pairing code.
 
-The gateway is embedded in the Mac app, so there is no separate server binary
-to install or launch. Its bind is Tailscale-only, not your public/LAN address.
-The [Tailscale CLI](https://tailscale.com/docs/reference/tailscale-cli?tab=macos)
-is probed read-only with `TAILSCALE_BE_CLI=1`; Diri does not change VPN settings.
-The pairing code controls all sessions exposed by this Mac: do not share it.
-Turning access off closes existing connections. The code is kept owner-only
-(`0600`) in Diri's application-support directory, so enabling again, or
-relaunching Diri, keeps existing phones paired. **New pairing code** in the
-same settings page replaces it and every phone must be paired again. Quitting
-Diri turns access off.
+The gateway is embedded in the Mac daemon, so there is no separate server
+binary to install or launch. The bundled Tailcat helper (`build/tailcat`,
+built with `scripts/build_tailcat.sh`) talks only to a loopback gateway. The
+pairing link grants full access: treat it as a password, never log or publish
+it. Turning access off or quitting Diri turns access off. The token and stable
+server key are kept owner-only (`0600`) in Diri's application-support folder,
+so enabling again or relaunching Diri keeps existing phones paired unless you
+choose **Disconnect all iPhones** / rotate the token.
+
+The Tailscale fallback is available for networks or phones that already use a
+tailnet; its gateway binds only the Tailscale address and is never exposed on
+the public/LAN interface.
 
 On the phone, **New session** lets you choose this Mac or a configured SSH
 host, a known project or a browsable folder, and an agent installed on that

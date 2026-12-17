@@ -64,6 +64,7 @@ final class AppModel {
     private var sessionOwner: [String: String] = [:]
     private var eventTasks: [String: Task<Void, Never>] = [:]
     private var pollTask: Task<Void, Never>?
+    private let tailcat = TailcatBridgeManager()
     private var refreshing: Set<String> = []
     /// Something changed while a fetch was under way: its answer may be older.
     private var stale: Set<String> = []
@@ -154,6 +155,9 @@ final class AppModel {
 
     var liveGateway: Gateway? { gateways.first { $0.id == liveGatewayID } }
 
+    /// The live Mac's address on this phone: the paired URL, or the local Tailcat bridge.
+    var liveGatewayBaseURL: URL? { liveGatewayID.flatMap { clients[$0]?.baseURL } }
+
     // MARK: - Gateways
 
     private func setGateways(_ list: [Gateway]) {
@@ -180,7 +184,23 @@ final class AppModel {
             throw DiriClient.Failure.http(400, "Not a pairing link.")
         }
         // Verify authenticated Engine access before saving credentials.
-        let payload = try await DiriClient(endpoint: candidate, configuration: DiriClient.pairingConfiguration()).sessions()
+        var resolved: URL?
+        if candidate.isTailcat {
+            do {
+                resolved = try tailcat.bridge(for: candidate).localBaseURL
+            } catch {
+                throw DiriClient.Failure.daemonUnreachable("Couldn't start Diri's private tunnel.")
+            }
+        }
+        let payload: DiriClient.SessionsResponse
+        do {
+            payload = try await DiriClient(
+                endpoint: candidate, configuration: DiriClient.pairingConfiguration(), resolvedBaseURL: resolved
+            ).sessions()
+        } catch {
+            tailcat.prune(keeping: Set(gateways.map(\.endpoint.identityKey)))
+            throw error
+        }
         try Task.checkCancellation()
         let name = payload.host.isEmpty ? Gateway.provisionalName(for: candidate) : payload.host
         persists = !CommandLine.arguments.contains("-unpaired")
@@ -206,6 +226,8 @@ final class AppModel {
         features = [:] // the Mac may have been updated
         if !kept.contains(liveGatewayID ?? "") { liveGatewayID = nil }
 
+        let bridgeKeys = Set(gateways.compactMap { $0.endpoint.isTailcat ? $0.endpoint.identityKey : nil })
+        tailcat.prune(keeping: bridgeKeys)
         guard !gateways.isEmpty else {
             stopWatching()
             clients = [:]
@@ -231,9 +253,17 @@ final class AppModel {
                 nextProbes[gateway.id] = probe
                 continue
             }
-            nextClients[gateway.id] = DiriClient(endpoint: gateway.endpoint, configuration: transport.map(Self.copy))
+            var resolved: URL?
+            if gateway.endpoint.isTailcat {
+                resolved = (try? tailcat.bridge(for: gateway.endpoint).localBaseURL)
+                    ?? URL(string: "http://127.0.0.1:1")
+            }
+            nextClients[gateway.id] = DiriClient(
+                endpoint: gateway.endpoint, configuration: transport.map(Self.copy), resolvedBaseURL: resolved
+            )
             nextProbes[gateway.id] = DiriClient(
-                endpoint: gateway.endpoint, configuration: transport.map(Self.copy) ?? DiriClient.probeConfiguration()
+                endpoint: gateway.endpoint, configuration: transport.map(Self.copy) ?? DiriClient.probeConfiguration(),
+                resolvedBaseURL: resolved
             )
         }
         clients = nextClients

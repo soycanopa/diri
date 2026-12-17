@@ -6,6 +6,10 @@ options:
   createIntermediateGroups: true
   generateEmptyDirectories: false
 
+packages:
+  TailcatKit:
+    path: Vendor/TailcatKit
+
 settings:
   base:
     SWIFT_VERSION: "5.9"
@@ -24,6 +28,8 @@ targets:
     platform: iOS
     sources:
       - path: DiriPhone
+    dependencies:
+      - package: TailcatKit
     info:
       path: DiriPhone/Info.plist
       properties:
@@ -32,8 +38,7 @@ targets:
           - CFBundleURLName: dev.dirijor.ios
             CFBundleURLSchemes:
               - diri
-        # Exempt: only Apple's URLSession/Keychain, no bundled cryptography
-        # (the tunnel is the separately installed Tailscale app).
+        # Only standard encryption (URLSession/Keychain and the bundled WireGuard tunnel).
         ITSAppUsesNonExemptEncryption: false
         CFBundleShortVersionString: "$(MARKETING_VERSION)"
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"

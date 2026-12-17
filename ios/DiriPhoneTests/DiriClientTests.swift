@@ -78,6 +78,30 @@ final class DiriClientTests: XCTestCase {
         let endpoint = DiriClient.Endpoint(enrolmentURL: " http://100.90.0.2:7380/?token=test \n")
         XCTAssertEqual(endpoint?.token, "test")
         XCTAssertEqual(endpoint?.baseURL.absoluteString, "http://100.90.0.2:7380")
+        XCTAssertEqual(endpoint?.isTailcat, false)
+        XCTAssertEqual(endpoint?.identityKey, "http://100.90.0.2:7380")
+
+        let tailcatURL = "diri://pair?transport=tailcat&address=tcABC_123-xyz&port=7380&token=tok"
+        let tailcat = DiriClient.Endpoint(enrolmentURL: tailcatURL)
+        XCTAssertEqual(tailcat?.token, "tok")
+        XCTAssertEqual(tailcat?.isTailcat, true)
+        XCTAssertEqual(tailcat?.tailcatAddress, "tcABC_123-xyz")
+        XCTAssertEqual(tailcat?.tailcatPort, 7380)
+        XCTAssertEqual(tailcat?.identityKey, "tailcat:tcABC_123-xyz:7380")
+        for bad in [
+            "diri://pair?transport=tailcat&address=tcABC&token=t",
+            "diri://pair?transport=other&address=tcABC&token=t",
+            "diri://pair?transport=tailcat&address=notc&token=t",
+            "diri://pair?transport=tailcat&address=tcABC&token=t&token=u",
+            "diri://pair?transport=tailcat&address=tcABC&token=t#frag",
+        ] {
+            XCTAssertNil(DiriClient.Endpoint(enrolmentURL: bad), bad)
+        }
+        if let tailcat {
+            let data = try? JSONEncoder().encode(tailcat)
+            let decoded = data.flatMap { try? JSONDecoder().decode(DiriClient.Endpoint.self, from: $0) }
+            XCTAssertEqual(decoded, tailcat)
+        }
     }
 
     func testRemoteWorktreeSpawnCarriesHostAndMainExplicitly() async throws {

@@ -11,31 +11,91 @@ actor DiriClient {
     struct Endpoint: Codable, Equatable, Sendable {
         var baseURL: URL
         var token: String
+        /// A `diri://pair?transport=tailcat&address=tc…` gateway uses the embedded Tailcat
+        /// tunnel instead of an HTTP URL on the tailnet.
+        var tailcatAddress: String?
+        var tailcatPort: UInt16
 
-        /// Parses an enrolment link — `http://forge:7380/?token=…` — which is
-        /// exactly what `diri-web url` prints, so the whole setup is one paste.
-        init?(enrolmentURL: String) {
-            let trimmed = enrolmentURL.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard var components = URLComponents(string: trimmed),
-                  ["http", "https"].contains(components.scheme?.lowercased() ?? ""),
-                  let host = components.host, !host.isEmpty,
-                  components.user == nil, components.password == nil,
-                  components.fragment == nil,
-                  components.queryItems?.filter({ $0.name == "token" }).count == 1
-            else { return nil }
-            let token = components.queryItems?.first { $0.name == "token" }?.value
-            guard let token, !token.isEmpty else { return nil }
-            components.queryItems = nil
-            components.query = nil
-            components.path = ""
-            guard let baseURL = components.url else { return nil }
-            self.baseURL = baseURL
-            self.token = token
+        enum CodingKeys: String, CodingKey {
+            case baseURL, token, tailcatAddress, tailcatPort
         }
 
         init(baseURL: URL, token: String) {
             self.baseURL = baseURL
             self.token = token
+            self.tailcatAddress = nil
+            self.tailcatPort = 7380
+        }
+
+        init(tailcatAddress: String, port: UInt16, token: String) {
+            self.baseURL = URL(string: "http://tailcat.localhost")!
+            self.token = token
+            self.tailcatAddress = tailcatAddress
+            self.tailcatPort = port
+        }
+
+        init(from decoder: any Decoder) throws {
+            let container = try decoder.container(keyedBy: CodingKeys.self)
+            baseURL = try container.decode(URL.self, forKey: .baseURL)
+            token = try container.decode(String.self, forKey: .token)
+            tailcatAddress = try container.decodeIfPresent(String.self, forKey: .tailcatAddress)
+            tailcatPort = try container.decodeIfPresent(UInt16.self, forKey: .tailcatPort) ?? 7380
+        }
+
+        func encode(to encoder: any Encoder) throws {
+            var container = encoder.container(keyedBy: CodingKeys.self)
+            try container.encode(baseURL, forKey: .baseURL)
+            try container.encode(token, forKey: .token)
+            try container.encodeIfPresent(tailcatAddress, forKey: .tailcatAddress)
+            if tailcatAddress != nil { try container.encode(tailcatPort, forKey: .tailcatPort) }
+        }
+
+        var isTailcat: Bool { tailcatAddress != nil }
+
+        /// Stable identity of a paired Mac across re-pairing and restarts.
+        var identityKey: String {
+            if let tailcatAddress { return "tailcat:\(tailcatAddress):\(tailcatPort)" }
+            return baseURL.absoluteString
+        }
+
+        /// Parses an enrolment link — `http://forge:7380/?token=…` or
+        /// `diri://pair?transport=tailcat&address=tc…&token=…` — so setup is one paste or scan.
+        init?(enrolmentURL: String) {
+            let trimmed = enrolmentURL.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard let components = URLComponents(string: trimmed), components.fragment == nil else { return nil }
+            let items = components.queryItems ?? []
+            let token = items.first { $0.name == "token" }?.value
+            if components.scheme?.lowercased() == "diri", components.host?.lowercased() == "pair" {
+                guard items.filter({ $0.name == "token" }).count == 1,
+                      items.contains(where: { $0.name == "transport" && $0.value?.lowercased() == "tailcat" }),
+                      let address = items.first(where: { $0.name == "address" })?.value,
+                      address.hasPrefix("tc"), address.count > 2,
+                      let token, !token.isEmpty
+                else { return nil }
+                let rawPort = items.first { $0.name == "port" }?.value
+                let port = rawPort.flatMap { UInt16($0) } ?? 7380
+                guard port > 0 else { return nil }
+                self.baseURL = URL(string: "http://tailcat.localhost")!
+                self.token = token
+                self.tailcatAddress = address
+                self.tailcatPort = port
+                return
+            }
+            var http = components
+            guard ["http", "https"].contains(http.scheme?.lowercased() ?? ""),
+                  let host = http.host, !host.isEmpty,
+                  http.user == nil, http.password == nil,
+                  items.filter({ $0.name == "token" }).count == 1,
+                  let token, !token.isEmpty
+            else { return nil }
+            http.queryItems = nil
+            http.query = nil
+            http.path = ""
+            guard let baseURL = http.url else { return nil }
+            self.baseURL = baseURL
+            self.token = token
+            self.tailcatAddress = nil
+            self.tailcatPort = 7380
         }
     }
 
@@ -80,6 +140,7 @@ actor DiriClient {
     }
 
     let endpoint: Endpoint
+    nonisolated let baseURL: URL
     let session: URLSession
 
     /// Enrollment must fail promptly with actionable setup guidance. Normal
@@ -109,8 +170,9 @@ actor DiriClient {
     /// requests this builds are a contract with `diri-web` — a wrong path or a
     /// missing header fails identically to the daemon being down, which is the
     /// kind of bug that gets misdiagnosed for an hour.
-    init(endpoint: Endpoint, configuration: URLSessionConfiguration? = nil) {
+    init(endpoint: Endpoint, configuration: URLSessionConfiguration? = nil, resolvedBaseURL: URL? = nil) {
         self.endpoint = endpoint
+        self.baseURL = resolvedBaseURL ?? endpoint.baseURL
         let configuration = configuration ?? {
             let configuration = URLSessionConfiguration.ephemeral
             configuration.timeoutIntervalForRequest = 15
@@ -127,7 +189,7 @@ actor DiriClient {
     // MARK: - Requests
 
     func request(_ path: String, method: String = "GET", body: [String: Any]? = nil) throws -> URLRequest {
-        guard let url = URL(string: path, relativeTo: endpoint.baseURL) else {
+        guard let url = URL(string: path, relativeTo: baseURL) else {
             throw Failure.malformed
         }
         var request = URLRequest(url: url)

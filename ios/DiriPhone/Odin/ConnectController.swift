@@ -21,13 +21,12 @@ final class ConnectController: UIViewController {
     }
     private let steps = [
         "On your Mac, open Diri’s settings and turn on Phone access.",
-        "Your \(Device.name) reaches your Mac through Tailscale. Install it on both and sign in with the same account.",
+        "Your \(Device.name) connects through Diri’s private tunnel. No Tailscale account or VPN profile is needed.",
     ].map { text in
         let label = UILabel(Odin.font(Odin.body), Odin.Ink.text, lines: 0)
         label.text = text
         return label
     }
-    private let tailscale = ConnectController.words("Get Tailscale", Odin.Ink.link, "pairing-tailscale")
     private let scan = OdinButton(), paste = ConnectController.words("Paste link", Odin.Ink.secondary, "pairing-paste")
     private let loader = LoaderView(), connecting = UILabel(Odin.font(Odin.body), Odin.Ink.secondary)
     private let problem = UILabel(Odin.font(Odin.caption), Odin.Ink.failed, lines: 0)
@@ -58,9 +57,6 @@ final class ConnectController: UIViewController {
         heading.text = model.hasGateways ? "Connect another Mac" : "Connect your Mac"
         heading.textAlignment = .center
         heading.accessibilityTraits = .header
-        tailscale.contentHorizontalAlignment = .leading
-        tailscale.pressedFill = .clear
-        tailscale.onTap = { UIApplication.shared.open(URL(string: "https://apps.apple.com/app/tailscale/id1470499037")!) }
         // The Mac's settings name this button.
         scan.setTitle("Scan pairing code", for: .normal)
         scan.setTitleColor(Odin.Ink.onPrimary, for: .normal)
@@ -79,7 +75,7 @@ final class ConnectController: UIViewController {
         close.onTap = { [weak self] in self?.dismiss(animated: true) }
         view.addSubview(scroll)
         view.addSubview(close)
-        for part in [heading, tailscale, scan, paste, loader, connecting, problem, settings] as [UIView] + numbers + steps { scroll.addSubview(part) }
+        for part in [heading, scan, paste, loader, connecting, problem, settings] as [UIView] + numbers + steps { scroll.addSubview(part) }
     }
 
     override func viewWillAppear(_ animated: Bool) {
@@ -122,9 +118,6 @@ final class ConnectController: UIViewController {
             step.frame = CGRect(x: x + indent, y: y, width: width - indent, height: height(step, width - indent))
             y = step.frame.maxY + Odin.pt(14)
         }
-        tailscale.sizeToFit()
-        tailscale.frame = CGRect(x: x + indent, y: y - Odin.pt(10), width: tailscale.bounds.width, height: Odin.pt(26))
-        y = tailscale.frame.maxY + Odin.pt(26)
 
         let busy = task != nil, tall = Odin.pt(38)
         scan.isHidden = busy
@@ -152,7 +145,7 @@ final class ConnectController: UIViewController {
                 y = settings.frame.maxY
             }
         }
-        for part in [heading, tailscale, scan, paste, loader, connecting, problem, settings] as [UIView] + numbers + steps {
+        for part in [heading, scan, paste, loader, connecting, problem, settings] as [UIView] + numbers + steps {
             part.frame.origin.y += offset
         }
         scroll.contentInsetAdjustmentBehavior = .never
@@ -252,7 +245,7 @@ enum PairingHelp {
         case DiriClient.Failure.malformed:
             "Diri on your Mac and on this \(Device.name) don’t match. Update both, then scan again."
         default:
-            "Couldn’t reach your Mac. Check that it’s awake with Diri open, and that Tailscale is connected on both."
+            "Couldn’t reach your Mac. Check that it’s awake with Diri open and try again. If you’re using Tailscale, check it’s connected on both."
         }
     }
 }

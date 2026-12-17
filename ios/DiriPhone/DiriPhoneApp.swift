@@ -19,7 +19,13 @@ struct DiriPhoneApp: App {
             .tint(Tokens.Ink.primary)
             .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
             .onOpenURL { url in
-                if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
+                if DiriClient.Endpoint(enrolmentURL: url.absoluteString) != nil {
+                    let link = url.absoluteString
+                    Task {
+                        do { try await model.connect(link: link) }
+                        catch { model.banner = PairingHelp.message(for: error) }
+                    }
+                } else if let endpoint = LiveStreamEndpoint.parse(url.absoluteString) {
                     RecentLiveStreams.record(endpoint)
                     deepLinkedStream = endpoint
                 }

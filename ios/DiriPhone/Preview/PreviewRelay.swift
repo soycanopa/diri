@@ -24,9 +24,9 @@ extension DiriClient {
     /// on the Mac's loopback.
     nonisolated func tunnelHead(sessionID: String, port: Int) -> Data {
         let id = sessionID.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? sessionID
-        var host = endpoint.baseURL.host ?? "localhost"
+        var host = baseURL.host ?? "localhost"
         if host.contains(":") { host = "[\(host)]" }
-        if let port = endpoint.baseURL.port { host += ":\(port)" }
+        if let port = baseURL.port { host += ":\(port)" }
         return Data(("GET /api/session/\(id)/preview/\(port) HTTP/1.1\r\nHost: \(host)\r\nX-Diri-Token: \(endpoint.token)\r\n"
             + "Upgrade: diri-preview\r\nConnection: Upgrade\r\n\r\n").utf8)
     }
@@ -146,7 +146,7 @@ final class PreviewRelay: @unchecked Sendable {
     }
 
     fileprivate func upstream() -> NWConnection? {
-        let base = client.endpoint.baseURL
+        let base = client.baseURL
         guard let host = base.host, !host.isEmpty else { return nil }
         let https = base.scheme?.lowercased() == "https"
         guard let port = NWEndpoint.Port(rawValue: UInt16(clamping: base.port ?? (https ? 443 : 80))) else { return nil }
