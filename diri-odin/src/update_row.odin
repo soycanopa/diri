@@ -134,7 +134,11 @@ settings_open_about :: proc(app: ^App_State, dlg_r, from: Rect) {
 }
 
 settings_open_tab :: proc(app: ^App_State, tab: Settings_Tab, dlg_r, from: Rect) {
-	if tab != app.settings_tab do app.settings_scroll.offset = 0
+	if tab != app.settings_tab {
+		app.settings_scroll.offset = 0
+		if app.settings_tab == .Providers do providers_settings_reset() // providers_settings.odin
+	}
+	if tab == .Providers do providers_settings_reset()
 	app.settings_tab = tab
 	if behavior_is_open(&app.beh, ID_SETTINGS_DIALOG) do return
 	if behavior_open_overlay(&app.beh, Overlay_Layer {

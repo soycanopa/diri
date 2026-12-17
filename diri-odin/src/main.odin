@@ -3997,7 +3997,7 @@ compute_settings_geom :: proc(app: ^App_State, width, height: f32) -> Settings_G
 		sg.row_kinds[8] = .Sidebar_Side
 		sg.row_kinds[9] = .Screensaver
 		sg.row_count = 10
-	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
+	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Providers, .Phone, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
 		sg.row_count = 0 // pages of their own (settings_tabs.odin)
 	}
 	settings_simplify_geom(&sg)
@@ -5903,6 +5903,8 @@ app_frame :: proc "c" (
 						behavior_dismiss_top(&g_app.beh)
 					case g_app.settings_tab == .General && settings_general_click(&g_app, g_vp, ev.x, ev.y): // settings_simple.odin
 						set_g = compute_settings_geom(&g_app, width, height)
+					case g_app.settings_tab == .Providers && providers_settings_title_click(&g_app, ev.x, ev.y): // providers_settings.odin
+						set_g = compute_settings_geom(&g_app, width, height)
 					case scrolls && rect_contains(set_g.pane_r, ev.x, ev.y) && !rect_contains(g_vp, ev.x, ev.y):
 						// The title: rows scrolled under it don't take the click.
 					case scrolls && scroll_area_pointer_down(&g_app.settings_scroll, g_vp, ev.x, ev.y):
@@ -5954,6 +5956,7 @@ app_frame :: proc "c" (
 							for r, tab in set_g.nav_rects {
 								if rect_contains(r, ev.x, ev.y) {
 									if tab != g_app.settings_tab do g_app.settings_scroll.offset = 0
+									if tab == .Providers || g_app.settings_tab == .Providers do providers_settings_reset() // providers_settings.odin
 									g_app.settings_tab = tab
 									if tab == .Events && g_app.client.connected {
 										_ = daemon_client_events_fetch(&g_app.client)
@@ -7994,7 +7997,11 @@ app_frame :: proc "c" (
 
 			px := set_g.pane_r.x + 28
 			pw := max(100.0, set_g.pane_r.w - 56)
-			settings_title_draw(&dl, settings_tab_title(g_app.locale, g_app.settings_tab), px, set_g.pane_r.y + 18, pw - 36, &th, mx, my, is_top) // settings_simple.odin
+			if g_app.settings_tab == .Providers && providers_detail_open() {
+				providers_settings_title_draw(&dl, &g_app, px, set_g.pane_r.y + 18, pw - 36, &th, mx, my, is_top) // providers_settings.odin
+			} else {
+				settings_title_draw(&dl, settings_tab_title(g_app.locale, g_app.settings_tab), px, set_g.pane_r.y + 18, pw - 36, &th, mx, my, is_top) // settings_simple.odin
+			}
 			if sub := settings_tab_subtitle(g_app.settings_tab); len(sub) > 0 do draw_text_ellipsized(&dl, sub, px, Rect{px, set_g.pane_r.y + 44, pw, 20}, pw, 12.5, th.text_muted, .Regular)
 
 			g_app.settings_update_btn_r = {}
@@ -8006,6 +8013,8 @@ app_frame :: proc "c" (
 				anim |= ev_anim
 			case .Accounts:
 				anim |= accounts_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top) // accounts_view.odin
+			case .Providers:
+				anim |= providers_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top, dt) // providers_settings.odin
 			case .Hosts:
 				remote_settings_draw(&dl, &g_app, set_g.pane_r, &th, mx, my, is_top)
 			case .Phone:

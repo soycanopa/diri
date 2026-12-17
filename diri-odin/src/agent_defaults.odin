@@ -56,11 +56,13 @@ Agent_Diag :: struct {
 when ODIN_TEST {
 	@(private = "file", thread_local) g_agent_def:          [Agent_Provider]Agent_Default_Entry
 	@(private = "file", thread_local) g_agent_def_acp_off:  [dynamic]string
+	@(private = "file", thread_local) g_agent_def_models_off: [dynamic]string
 	@(private = "file", thread_local) g_agent_def_loaded:   bool
 	@(private = "file", thread_local) g_agent_diag:         [Agent_Provider]Agent_Diag
 } else {
 	@(private = "file") g_agent_def:          [Agent_Provider]Agent_Default_Entry
 	@(private = "file") g_agent_def_acp_off:  [dynamic]string
+	@(private = "file") g_agent_def_models_off: [dynamic]string
 	@(private = "file") g_agent_def_loaded:   bool
 	@(private = "file") g_agent_def_mu:       sync.Mutex
 	@(private = "file") g_agent_diag:         [Agent_Provider]Agent_Diag
@@ -217,6 +219,13 @@ agent_def_clear_acp_off_unlocked :: proc() {
 }
 
 @(private = "file")
+agent_def_clear_models_off_unlocked :: proc() {
+	h := runtime.heap_allocator()
+	for s in g_agent_def_models_off do delete(s, h)
+	clear(&g_agent_def_models_off)
+}
+
+@(private = "file")
 agent_defaults_decode_unlocked :: proc(text: string) {
 	val, jerr := json.parse_string(text, allocator = context.temp_allocator)
 	if jerr != .None do return
@@ -244,6 +253,14 @@ agent_defaults_decode_unlocked :: proc(text: string) {
 		for item in arr {
 			s, is_s := item.(json.String)
 			if is_s && len(s) > 0 do append(&g_agent_def_acp_off, strings.clone(string(s), h))
+		}
+	}
+	agent_def_clear_models_off_unlocked()
+	if arr, has_a := root["disabled_models"].(json.Array); has_a {
+		h := runtime.heap_allocator()
+		for item in arr {
+			s, is_s := item.(json.String)
+			if is_s && len(s) > 0 do append(&g_agent_def_models_off, strings.clone(string(s), h))
 		}
 	}
 }
@@ -298,6 +315,16 @@ agent_defaults_encode_unlocked :: proc(allocator := context.temp_allocator) -> s
 			json_write_str(&sb, id)
 		}
 		strings.write_byte(&sb, ']')
+		first = false
+	}
+	if len(g_agent_def_models_off) > 0 {
+		if !first do strings.write_byte(&sb, ',')
+		strings.write_string(&sb, `"disabled_models":[`)
+		for id, i in g_agent_def_models_off {
+			if i > 0 do strings.write_byte(&sb, ',')
+			json_write_str(&sb, id)
+		}
+		strings.write_byte(&sb, ']')
 	}
 	strings.write_string(&sb, "}\n")
 	return strings.to_string(sb)
@@ -324,6 +351,7 @@ agent_defaults_reload :: proc() {
 			agent_def_set_field(&g_agent_def[p].env_vars, "")
 		}
 		agent_def_clear_acp_off_unlocked()
+		agent_def_clear_models_off_unlocked()
 		agent_defaults_load_unlocked()
 	}
 }
@@ -342,6 +370,7 @@ agent_defaults_reset_test :: proc() {
 			g_agent_diag[p] = {}
 		}
 		agent_def_clear_acp_off_unlocked()
+		agent_def_clear_models_off_unlocked()
 		g_agent_def_loaded = true
 	}
 }
@@ -483,6 +512,44 @@ agent_defaults_set_acp_enabled :: proc(model_id: string, on: bool) {
 	} else {
 		if found >= 0 do return
 		append(&g_agent_def_acp_off, strings.clone(base, h))
+	}
+	agent_defaults_save_unlocked()
+}
+
+// A model hidden from the picker (Settings › Providers › <provider>). Works for built-in models
+// (spec ID) and models inside an ACP agent ("acp:<agent>/<model>").
+agent_defaults_model_enabled :: proc(model_id: string) -> bool {
+	id := strings.trim_space(model_id)
+	if len(id) == 0 do return true
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	for s in g_agent_def_models_off do if s == id do return false
+	return true
+}
+
+agent_defaults_set_model_enabled :: proc(model_id: string, on: bool) {
+	id := strings.trim_space(model_id)
+	if len(id) == 0 do return
+	when !ODIN_TEST {
+		sync.mutex_lock(&g_agent_def_mu)
+		defer sync.mutex_unlock(&g_agent_def_mu)
+	}
+	agent_defaults_load_unlocked()
+	h := runtime.heap_allocator()
+	found := -1
+	for s, i in g_agent_def_models_off {
+		if s == id { found = i; break }
+	}
+	if on {
+		if found < 0 do return
+		delete(g_agent_def_models_off[found], h)
+		ordered_remove(&g_agent_def_models_off, found)
+	} else {
+		if found >= 0 do return
+		append(&g_agent_def_models_off, strings.clone(id, h))
 	}
 	agent_defaults_save_unlocked()
 }

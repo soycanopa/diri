@@ -88,7 +88,7 @@ model_picker_open :: proc(cat: []Model_Spec, sel_id: string) {
 	p.open.target = 1
 	p.slide = spring_init(1)
 	base, sub := acp_model_split(sel_id)
-	if ai := model_index_by_id(base); ai >= 0 && len(sub) > 0 && len(acp_models_for(cat[ai].id)) > 0 do p.agent = cat[ai].id
+	if ai := model_index_by_id(base); ai >= 0 && len(sub) > 0 && picker_acp_enabled_count(cat[ai].id) > 0 do p.agent = cat[ai].id
 	picker_highlight_selected(cat, sel_id)
 }
 
@@ -293,6 +293,19 @@ picker_sub_by_id :: proc(agent, id: string) -> (Acp_Model, bool) {
 	return {}, false
 }
 
+// The picker ID of a model inside an ACP agent ("acp:grok-build/grok-4.7").
+@(private = "file")
+picker_acp_model_id :: proc(agent, sub: string, allocator := context.temp_allocator) -> string {
+	return strings.concatenate({agent, "/", sub}, allocator)
+}
+
+@(private = "file")
+picker_acp_enabled_count :: proc(agent: string) -> int {
+	n := 0
+	for s in acp_models_for(agent) do if agent_defaults_model_enabled(picker_acp_model_id(agent, s.id)) do n += 1
+	return n
+}
+
 picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Picker_Row {
 	out := make([dynamic]Picker_Row, 0, len(cat) + 8, context.temp_allocator)
 	y: f32 = 0
@@ -302,6 +315,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 			picker_push(&out, {kind = .Back, mi = ai}, &y)
 			hits := make([dynamic]Picker_Row, 0, 16, context.temp_allocator)
 			for m in acp_models_for(agent) {
+				if !agent_defaults_model_enabled(picker_acp_model_id(agent, m.id)) do continue
 				name, from := acp_model_name(m)
 				if sc, mask := picker_score(q, name, from, m.id); len(q) == 0 || sc > 0 do append(&hits, Picker_Row{kind = .Sub, mi = ai, sub = m, mask = mask, score = sc})
 			}
@@ -315,12 +329,16 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 		hits := make([dynamic]Picker_Row, 0, len(cat) + 16, context.temp_allocator)
 		has_prov: [Agent_Provider]bool
 		for m, i in cat {
-			if m.provider != .Acp && !agent_defaults_enabled(m.provider) do continue
-			if m.provider == .Acp && !agent_defaults_acp_enabled(m.id) do continue
+			if m.provider != .Acp {
+				if !agent_defaults_enabled(m.provider) || !agent_defaults_model_enabled(m.id) do continue
+			} else if !agent_defaults_acp_enabled(m.id) {
+				continue
+			}
 			has_prov[m.provider] = true
 			if sc, mask := picker_score(q, m.label, provider_name(m.provider), m.id); sc > 0 do append(&hits, Picker_Row{kind = .Model, mi = i, mask = mask, score = sc})
 			if m.provider != .Acp do continue
 			for s in acp_models_for(m.id) {
+				if !agent_defaults_model_enabled(picker_acp_model_id(m.id, s.id)) do continue
 				name, from := acp_model_name(s)
 				if sc, mask := picker_score(q, name, m.label, from, s.id); sc > 0 do append(&hits, Picker_Row{kind = .Sub, mi = i, sub = s, mask = mask, score = sc})
 			}
@@ -343,6 +361,7 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 	// The models the last chats ran, above the full list.
 	if rec, n := picker_recents(cat); n > 0 {
 		for id in rec[:n] {
+			if !agent_defaults_model_enabled(id) do continue
 			base, sub := acp_model_split(id)
 			mi := model_index_by_id(base)
 			if mi < 0 do continue
@@ -361,7 +380,11 @@ picker_rows_for :: proc(cat: []Model_Spec, q_in: string, agent: string) -> []Pic
 		has := false
 		for m, i in cat {
 			if m.provider != prov do continue
-			if prov == .Acp && !agent_defaults_acp_enabled(m.id) do continue
+			if prov == .Acp {
+				if !agent_defaults_acp_enabled(m.id) do continue
+			} else if !agent_defaults_model_enabled(m.id) {
+				continue
+			}
 			has = true
 			picker_push(&out, {kind = .Model, mi = i, gap = first}, &y)
 			first = false
@@ -415,7 +438,7 @@ picker_next :: proc(cat: []Model_Spec, from, dir: int) -> int {
 
 @(private = "file")
 picker_has_subs :: proc(cat: []Model_Spec, r: Picker_Row) -> bool {
-	return r.kind == .Model && cat[r.mi].provider == .Acp && len(acp_models_for(cat[r.mi].id)) > 0
+	return r.kind == .Model && cat[r.mi].provider == .Acp && picker_acp_enabled_count(cat[r.mi].id) > 0
 }
 
 // The kinds of the rows shown, and each row's provider (tests).
@@ -463,7 +486,7 @@ picker_footer_h :: proc(cat: []Model_Spec, efforts: bool) -> f32 {
 // efforts=false leaves the footer out (a schedule has no reasoning level of its own).
 model_picker_size :: proc(cat: []Model_Spec, efforts := true) -> (w, h: f32) {
 	list := picker_content_h(picker_rows_for(cat, "", ""))
-	for m in cat do if m.provider == .Acp do list = max(list, f32(1 + len(acp_models_for(m.id))) * PICKER_ROW)
+	for m in cat do if m.provider == .Acp do list = max(list, f32(1 + picker_acp_enabled_count(m.id)) * PICKER_ROW)
 	return PICKER_W, PICKER_PAD * 3 + PICKER_SEARCH_H + min(list, PICKER_MAX_LIST) + picker_footer_h(cat, efforts)
 }
 

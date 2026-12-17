@@ -12,6 +12,7 @@ Settings_Tab :: enum {
 	About, // no page of its own: the version closes out General (settings_simple.odin)
 	Hosts,
 	Accounts,
+	Providers,
 	Phone,
 	Computer_Use,
 	Keyboard,
@@ -44,14 +45,15 @@ settings_nav_order :: proc(tab: Settings_Tab) -> int {
 	case .Computer_Use:  return 2
 	case .Usage:         return 3
 	case .Accounts:      return 4
-	case .Mcp:           return 5
-	case .Events:        return 6
-	case .Notifications: return 7
-	case .Hosts:         return 8
-	case .Sandboxes:     return 9
-	case .Phone:         return 10
-	case .Keyboard:      return 11
-	case .About:         return 12
+	case .Providers:     return 5
+	case .Mcp:           return 6
+	case .Events:        return 7
+	case .Notifications: return 8
+	case .Hosts:         return 9
+	case .Sandboxes:     return 10
+	case .Phone:         return 11
+	case .Keyboard:      return 12
+	case .About:         return 13
 	}
 	return 0
 }
@@ -66,6 +68,7 @@ settings_tab_title :: proc(loc: Locale, tab: Settings_Tab) -> string {
 	case .About:         return tr(loc, .Settings_About)
 	case .Hosts:         return rtr(loc, .Chip) // remote_settings.odin
 	case .Accounts:      return atr(loc, .Title) // accounts_view.odin
+	case .Providers:     return providers_settings_title(loc) // providers_settings.odin
 	case .Phone:         return phone_settings_title(loc) // phone_settings.odin
 	case .Computer_Use:  return tr(loc, .Computer_Use) // cua_settings.odin
 	case .Keyboard:      return ktr(loc, .Title) // keys_settings.odin
@@ -85,6 +88,7 @@ settings_tab_icon :: proc(dl: ^Draw_List, tab: Settings_Tab, x, y: f32, col: Col
 	case .About:         draw_info_icon(dl, x, y, col)
 	case .Hosts:         draw_ui_icon(dl, .Server, x, y, 13.0, col)
 	case .Accounts:      draw_account_icon(dl, x, y, col)
+	case .Providers:     draw_ui_icon(dl, .Grid_01, x, y, 13.0, col)
 	case .Phone:         draw_phone_icon(dl, x, y, col)
 	case .Computer_Use:  draw_ui_icon(dl, .Mouse_Pointer, x, y, 13.0, col)
 	case .Keyboard:      draw_ui_icon(dl, .Keyboard, x, y, 13.5, col)
@@ -96,7 +100,7 @@ settings_tab_icon :: proc(dl: ^Draw_List, tab: Settings_Tab, x, y: f32, col: Col
 // Pages whose content scrolls in the pane, under the title.
 settings_tab_scrolls :: proc(tab: Settings_Tab) -> bool {
 	switch tab {
-	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes:
+	case .General, .Appearance, .Computer_Use, .Keyboard, .Mcp, .Sandboxes, .Providers:
 		return true
 	case .Usage, .Events, .Notifications, .About, .Hosts, .Accounts, .Phone:
 		return false
@@ -132,6 +136,8 @@ settings_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return mcpx_settings_key(app, ev) || (esc && mcpx_settings_escape(app))
 	case .Sandboxes:
 		return sandbox_settings_key(app, ev) || (esc && sandbox_settings_escape(app))
+	case .Providers:
+		return providers_settings_key(app, ev)
 	case .Appearance, .Usage, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
 		return false
 	}
@@ -149,6 +155,8 @@ settings_page_text :: proc(app: ^App_State, ev: Event) -> bool {
 		return mcpx_settings_text(app, ev)
 	case .Sandboxes:
 		return sandbox_settings_text(app, ev)
+	case .Providers:
+		return providers_settings_text(app, ev)
 	case .Appearance, .Usage, .Notifications, .About, .Hosts, .Accounts, .Phone, .Computer_Use, .Keyboard:
 		return false
 	}
@@ -176,6 +184,8 @@ settings_page_click :: proc(app: ^App_State, x, y: f32) -> bool {
 		return remote_settings_click(app, x, y)
 	case .Accounts:
 		return accounts_settings_click(app, x, y)
+	case .Providers:
+		return providers_settings_click(app, x, y)
 	case .Phone:
 		return phone_settings_click(app, x, y)
 	case .Computer_Use:
