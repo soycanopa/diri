@@ -813,10 +813,123 @@ acp_models_should_keep_session :: proc(agent_id: string, old_n, new_n: int) -> b
 
 // ── Names ────────────────────────────────────────────────────────────────────
 
+@(private = "file")
+acp_all_digits :: proc(s: string) -> bool {
+	if len(s) == 0 do return false
+	for i in 0 ..< len(s) do if s[i] < '0' || s[i] > '9' do return false
+	return true
+}
+
+@(private = "file")
+acp_all_upper_letters :: proc(s: string) -> bool {
+	if len(s) < 2 do return false
+	for i in 0 ..< len(s) do if s[i] < 'A' || s[i] > 'Z' do return false
+	return true
+}
+
+@(private = "file")
+acp_display_brand :: proc(low: string) -> (out: string, ok: bool) {
+	switch low {
+	case "gpt":      return "GPT", true
+	case "glm":      return "GLM", true
+	case "deepseek": return "DeepSeek", true
+	case "minimax":  return "MiniMax", true
+	case "openai":   return "OpenAI", true
+	case "opencode": return "OpenCode", true
+	case "ai":       return "AI", true
+	case "api":      return "API", true
+	case "ui":       return "UI", true
+	case "cli":      return "CLI", true
+	case "xl":       return "XL", true
+	case "llm":      return "LLM", true
+	case "swe":      return "SWE", true
+	}
+	return "", false
+}
+
+@(private = "file")
+acp_cap_segment :: proc(seg: string, allocator := context.temp_allocator) -> string {
+	if len(seg) == 0 do return ""
+	low := strings.to_lower(seg, context.temp_allocator)
+	if brand, ok := acp_display_brand(low); ok do return brand
+	has_upper := false
+	for i in 0 ..< len(seg) do if seg[i] >= 'A' && seg[i] <= 'Z' {has_upper = true; break}
+	if has_upper do return strings.clone(seg, allocator)
+	sb := strings.builder_make(allocator)
+	c := seg[0]
+	if c >= 'a' && c <= 'z' do c -= 'a' - 'A'
+	strings.write_byte(&sb, c)
+	if len(seg) > 1 do strings.write_string(&sb, seg[1:])
+	return strings.to_string(sb)
+}
+
+@(private = "file")
+acp_display_token :: proc(tok: string, allocator := context.temp_allocator) -> string {
+	if strings.index_byte(tok, '.') < 0 do return acp_cap_segment(tok, allocator)
+	sb := strings.builder_make(allocator)
+	start := 0
+	for i in 0 ..= len(tok) {
+		if i < len(tok) && tok[i] != '.' do continue
+		if i > start {
+			if start > 0 do strings.write_byte(&sb, '.')
+			strings.write_string(&sb, acp_cap_segment(tok[start:i], allocator))
+		}
+		start = i + 1
+	}
+	return strings.to_string(sb)
+}
+
+// Raw slugs from an agent's own list read as names: "grok-4.7" -> "Grok 4.7",
+// "claude-opus-5-5" -> "Claude Opus 5.5", "M3.1-Flash" -> "M3.1 Flash". Names that are
+// already written with spaces are left alone.
+acp_model_display_name :: proc(raw: string, allocator := context.temp_allocator) -> string {
+	t := strings.trim_space(raw)
+	if len(t) == 0 do return ""
+	if i := strings.index(t, "·"); i > 0 {
+		pre := strings.trim_space(t[:i])
+		post := strings.trim_space(t[i + len("·"):])
+		if len(post) > 0 do post = acp_model_display_name(post, allocator)
+		if len(pre) > 0 do pre = acp_model_display_name(pre, allocator)
+		return fmt.aprintf("%s · %s", pre, post, allocator = allocator)
+	}
+	if strings.contains_any(t, " \t") do return strings.clone(t, allocator)
+	sb := strings.builder_make(allocator)
+	first := true
+	prev_digits := false
+	prev_acronym := false
+	start := 0
+	for i in 0 ..= len(t) {
+		if i < len(t) && t[i] != '-' && t[i] != '_' do continue
+		tok := t[start:i]
+		if len(tok) > 0 {
+			digits := acp_all_digits(tok) && len(tok) <= 2
+			starts_digit := tok[0] >= '0' && tok[0] <= '9'
+			if !first {
+				if prev_acronym && starts_digit {
+					strings.write_byte(&sb, '-') // GPT-5.4, GLM-5.3 stay as their labels write them
+				} else if prev_digits && digits {
+					strings.write_byte(&sb, '.')
+				} else {
+					strings.write_byte(&sb, ' ')
+				}
+			}
+			strings.write_string(&sb, acp_display_token(tok, allocator))
+			first = false
+			prev_digits = digits
+			prev_acronym = acp_all_upper_letters(tok)
+		}
+		start = i + 1
+	}
+	if first do return strings.clone(t, allocator)
+	return strings.to_string(sb)
+}
+
 // "OpenCode/Big Pickle" -> "Big Pickle", and who serves it: "OpenCode".
 acp_model_name :: proc(m: Acp_Model) -> (name, from: string) {
-	if i := strings.last_index_byte(m.name, '/'); i > 0 && i + 1 < len(m.name) do return m.name[i + 1:], m.name[:i]
-	return m.name, ""
+	if i := strings.last_index_byte(m.name, '/'); i > 0 && i + 1 < len(m.name) {
+		return acp_model_display_name(m.name[i + 1:]), strings.trim_space(m.name[:i])
+	}
+	return acp_model_display_name(m.name), ""
 }
 
 // The short name of the model in `model_id`, or "" when it names none.
@@ -827,8 +940,17 @@ acp_model_label :: proc(model_id: string) -> string {
 		name, _ := acp_model_name(m)
 		return name
 	}
-	name, _ := acp_model_name({id = want, name = want})
-	return name
+	if i := strings.last_index_byte(want, '/'); i > 0 && i + 1 < len(want) do return strings.trim_space(want[i + 1:])
+	return strings.trim_space(want)
+}
+
+// Every reasoning level any of an agent's models reports.
+acp_agent_supported_efforts :: proc(agent_id: string) -> Effort_Set {
+	out: Effort_Set
+	id := strings.has_prefix(agent_id, ACP_MODEL_PREFIX) ? agent_id : fmt.tprintf("%s%s", ACP_MODEL_PREFIX, agent_id)
+	for m in acp_models_for(id) do out |= m.efforts
+	out |= acp_model_efforts(id)
+	return out
 }
 
 // The listed model `want` means: its ID, or its last part when only one model has it ("big-pickle"
@@ -837,8 +959,9 @@ acp_model_match :: proc(models: []Acp_Model, want: string) -> string {
 	for m in models do if strings.equal_fold(m.id, want) do return m.id
 	hit := ""
 	for m in models {
-		name, _ := acp_model_name({id = m.id, name = m.id})
-		if !strings.equal_fold(name, want) do continue
+		name := len(m.name) > 0 ? m.name : m.id
+		if i := strings.last_index_byte(name, '/'); i > 0 && i + 1 < len(name) do name = name[i + 1:]
+		if !strings.equal_fold(strings.trim_space(name), want) do continue
 		if len(hit) > 0 do return ""
 		hit = m.id
 	}
@@ -1033,4 +1156,33 @@ provider:
 	testing.expect(t, !acp_models_should_keep_session("grok-build", 30, 1), "rich grok list kept over one-variant session")
 	testing.expect(t, acp_models_should_keep_session("grok-build", 30, 31), "newer session list kept")
 	testing.expect(t, acp_models_should_keep_session("opencode", 2, 1), "other agents use session list")
+}
+
+@(test)
+test_acp_model_display_names_and_agent_efforts :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	D :: proc(t: ^testing.T, raw, want: string, loc := #caller_location) {
+		got := acp_model_display_name(raw)
+		testing.expect_value(t, got, want, loc)
+	}
+	D(t, "grok-4.7", "Grok 4.7")
+	D(t, "grok-4.6", "Grok 4.6")
+	D(t, "claude-opus-5-5", "Claude Opus 5.5")
+	D(t, "muse-wonder-1.0", "Muse Wonder 1.0")
+	D(t, "M3.1-Flash", "M3.1 Flash")
+	D(t, "DeepSeek-Flash-1214", "DeepSeek Flash 1214")
+	D(t, "M3 · thinking", "M3 · Thinking")
+	D(t, "GPT-5.4", "GPT-5.4")
+	D(t, "Big Pickle", "Big Pickle")
+	name, from := acp_model_name({id = "x", name = "grok-4.7"})
+	testing.expect(t, name == "Grok 4.7" && from == "")
+	name2, from2 := acp_model_name({id = "x", name = "OpenCode/Big Pickle"})
+	testing.expect(t, name2 == "Big Pickle" && from2 == "OpenCode")
+
+	acp_models_keep("display-effort-test", {
+		{id = "a-low", name = "a-low", efforts = {.Low}},
+		{id = "b-high", name = "b-high", efforts = {.High, .Max}},
+	})
+	sup := acp_agent_supported_efforts("acp:display-effort-test")
+	testing.expect(t, sup == Effort_Set{.Low, .High, .Max})
 }
