@@ -658,6 +658,25 @@ cli_probe_env :: proc(bin_dir: string, wait_shell := false, allocator := context
 	return out[:]
 }
 
+// Replaces env keys in `extra`, dropping earlier duplicates (POSIX reads the first duplicate).
+env_with_overrides :: proc(env, extra: []string, allocator := context.temp_allocator) -> []string {
+	if len(extra) == 0 do return env
+	key :: proc(e: string) -> string {
+		i := strings.index_byte(e, '=')
+		return i >= 0 ? e[:i] : e
+	}
+	out := make([dynamic]string, 0, len(env) + len(extra), allocator)
+	for e in env {
+		k := key(e)
+		if len(k) == 0 do continue
+		overridden := false
+		for x in extra do if key(x) == k {overridden = true; break}
+		if !overridden do append(&out, e)
+	}
+	append(&out, ..extra)
+	return out[:]
+}
+
 @(private = "file")
 cli_is_claude_host_session_var :: proc(entry: string) -> bool {
 	for prefix in ([?]string{

@@ -47,6 +47,16 @@ opencode_data_dir :: proc(home: string, allocator := context.temp_allocator) -> 
 	return fmt.aprintf("%s/.local/share/opencode", h, allocator = allocator)
 }
 
+// Every OpenCode data directory to scan: the CLI's main one plus each Diri OpenCode account's
+// isolated XDG_DATA_HOME/opencode slot.
+@(private = "file")
+opencode_data_dirs :: proc(home: string, allocator := context.temp_allocator) -> []string {
+	out := make([dynamic]string, 0, 4, allocator)
+	append(&out, opencode_data_dir(home, allocator))
+	append(&out, ..accounts_view_opencode_data_dirs(diri_data_dir(context.temp_allocator), allocator))
+	return out[:]
+}
+
 @(private = "file")
 opencode_ms_to_unix :: proc(v: i64) -> i64 {
 	if v > 10_000_000_000 do return v / 1000
@@ -275,11 +285,12 @@ search_index_opencode_legacy :: proc(db: Sqlite3, data_dir: string, mu: ^sync.Mu
 
 // search_index_transcripts: every OpenCode session on disk (SQLite DB + legacy JSON fallback).
 search_index_opencode :: proc(db: Sqlite3, home: string, mu: ^sync.Mutex, stats: ^Transcript_Scan_Stats) {
-	data_dir := opencode_data_dir(home, context.temp_allocator)
-	if len(data_dir) == 0 do return
-	db_path := fmt.tprintf("%s/opencode.db", data_dir)
-	search_index_opencode_db(db, db_path, mu, stats)
-	search_index_opencode_legacy(db, data_dir, mu, stats)
+	for data_dir in opencode_data_dirs(home, context.temp_allocator) {
+		// Legacy sessions are one JSON file per session under storage/session/info.
+		db_path := fmt.tprintf("%s/opencode.db", data_dir)
+		search_index_opencode_db(db, db_path, mu, stats)
+		search_index_opencode_legacy(db, data_dir, mu, stats)
+	}
 }
 
 // ── Conversation import for resume ───────────────────────────────────────────
@@ -446,32 +457,33 @@ opencode_read_conversation :: proc(path, sid: string, allocator := context.alloc
 
 // Scans OpenCode's `opencode.db` for projects and session counts (used by discovery.odin and welcome_import.odin).
 scan_opencode_sessions :: proc(res: ^Discovery_Result, home: string) {
-	data_dir := opencode_data_dir(home, context.temp_allocator)
-	if len(data_dir) == 0 do return
-	db_path := fmt.tprintf("%s/opencode.db", data_dir)
-	oc, ok := search_db_open(db_path, read_only = true)
-	if !ok do return
-	defer search_db_close(oc)
-
-	st := sq_prepare(oc, `SELECT COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.time_updated, s.time_created, 0)
-		FROM session s
-		WHERE s.parent_id IS NULL AND s.time_archived IS NULL
-		  AND EXISTS (SELECT 1 FROM message m WHERE m.session_id = s.id)
-		ORDER BY s.time_updated DESC`)
-	if st == nil do return
-	defer sqlite3_finalize(st)
-
-	title_buf: [96]u8
-	for sqlite3_step(st) == SQLITE_ROW {
-		dir := sq_col_str(st, 0)
-		if len(dir) <= 1 do continue
-		p := find_or_add_project(res, dir)
-		if p == nil do continue
-		res.agents[4].session_count += 1 // 4 = OpenCode
-		title := sq_col_str(st, 1)
-		if opencode_is_placeholder_title(title) do title = ""
-		tlen := copy(title_buf[:], title)
-		ts := opencode_ms_to_unix(sq_col_i64(st, 2))
-		record_project_thread(p, title_buf[:], tlen, ts, 4)
+	for data_dir in opencode_data_dirs(home, context.temp_allocator) {
+		db_path := fmt.tprintf("%s/opencode.db", data_dir)
+		oc, ok := search_db_open(db_path, read_only = true)
+		if !ok do continue
+		st := sq_prepare(oc, `SELECT COALESCE(s.directory, ''), COALESCE(s.title, ''), COALESCE(s.time_updated, s.time_created, 0)
+			FROM session s
+			WHERE s.parent_id IS NULL AND s.time_archived IS NULL
+			  AND EXISTS (SELECT 1 FROM message m WHERE m.session_id = s.id)
+			ORDER BY s.time_updated DESC`)
+		if st == nil {
+			search_db_close(oc)
+			continue
+		}
+		title_buf: [96]u8
+		for sqlite3_step(st) == SQLITE_ROW {
+			dir := sq_col_str(st, 0)
+			if len(dir) <= 1 do continue
+			p := find_or_add_project(res, dir)
+			if p == nil do continue
+			res.agents[4].session_count += 1 // 4 = OpenCode
+			title := sq_col_str(st, 1)
+			if opencode_is_placeholder_title(title) do title = ""
+			tlen := copy(title_buf[:], title)
+			ts := opencode_ms_to_unix(sq_col_i64(st, 2))
+			record_project_thread(p, title_buf[:], tlen, ts, 4)
+		}
+		sqlite3_finalize(st)
+		search_db_close(oc)
 	}
 }

@@ -1,6 +1,7 @@
 package diri
 
 import "core:strings"
+import "core:slice"
 import "core:testing"
 
 // Fixtures: trimmed copies of real output from each source (claude 2.1 initialize response,
@@ -197,4 +198,16 @@ test_models_composer_selection_keeps_unknown_id :: proc(t: ^testing.T) {
 	cur := model_current(app)
 	testing.expect_value(t, cur.label, "claude-retired-model")
 	testing.expect_value(t, cur.id, "claude-retired-model")
+}
+
+
+@(test)
+test_env_with_overrides_replaces_duplicate_keys :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	env := []string{"PATH=/bin", "CLAUDE_CONFIG_DIR=/old", "XDG_DATA_HOME=/old", "HOME=/h"}
+	out := env_with_overrides(env, []string{"CLAUDE_CONFIG_DIR=/slot", "CODEX_HOME=/codex"})
+	defer delete(out)
+	testing.expect_value(t, len(out), 5)
+	testing.expect(t, slice.contains(out, "CLAUDE_CONFIG_DIR=/slot") && !slice.contains(out, "CLAUDE_CONFIG_DIR=/old"), "claude overridden once")
+	testing.expect(t, slice.contains(out, "XDG_DATA_HOME=/old") && slice.contains(out, "CODEX_HOME=/codex"), "others kept")
 }

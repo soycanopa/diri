@@ -852,6 +852,9 @@ daemon_launch_thread_turn :: proc(
 	if launch_spec.provider == .Codex do argv = codex_server_argv(extra[:], perm_mode_for_thread(&d.state, th))
 	ask_apply_bin_override(launch_spec.provider, argv)
 	acct := accounts_apply_argv(&g_accounts, launch_spec.provider, &argv) // accounts.odin
+	if launch_spec.provider == .Acp {
+		if aid := accounts_apply_acp_argv(&g_accounts, launch_spec.id, &argv); len(aid) > 0 do acct = aid
+	}
 	if launch_spec.provider == .Codex do mcpx_argv_env(&argv, inj.env_vars[:]) // mcpx_inject.odin: the token for shared MCP servers
 	if launch_spec.provider == .Antigravity do agy_turn_prepare(&argv, inj.env_vars[:]) // agy_mcp.odin
 	custom_bin := false

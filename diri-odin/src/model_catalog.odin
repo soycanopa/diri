@@ -736,8 +736,9 @@ model_current :: proc(app: ^App_State) -> Model_Spec {
 // ── Background refresh ──────────────────────────────────────────────────────
 
 // Runs `cmd` with `stdin_text` on stdin and composed child PATH; returns stdout. Kills it after `timeout`.
-models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, bin_dir: string, timeout: time.Duration) -> (string, bool) {
+models_run_capture :: proc(cmd: []string, stdin_text: string, cwd: string, bin_dir: string, timeout: time.Duration, extra_env: []string = nil) -> (string, bool) {
 	env := cli_probe_env(bin_dir, wait_shell = true, allocator = context.temp_allocator)
+	env = env_with_overrides(env, extra_env)
 	out, _, ok := run_capture_timed(cmd, stdin_text, cwd, env, timeout)
 	return out, ok
 }
@@ -785,6 +786,7 @@ models_probe_claude :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status
 		{bin, "-p", "--no-session-persistence", "--strict-mcp-config", "--settings", `{"disableAllHooks":true}`,
 		 "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"},
 		CLAUDE_INIT_REQUEST, diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT,
+		accounts_view_probe_env(.Claude),
 	)
 	if !ok do return .Empty
 	return models_parse_claude_init(text, out, context.temp_allocator) ? .Ok : .Empty
@@ -802,7 +804,7 @@ models_probe_codex :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status 
 models_probe_agy :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
 	bin := cli_find_bin("agy", wait_shell = true)
 	if len(bin) == 0 do return .Unavailable
-	text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT)
+	text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT, accounts_view_probe_env(.Antigravity))
 	if !ok do return .Empty
 	return models_parse_agy_list(text, out, context.temp_allocator) ? .Ok : .Empty
 }
@@ -822,9 +824,10 @@ models_refresh_work :: proc "c" (_: rawptr) {
 	if m, has := acp_manifest_by_id("opencode"); has {
 		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
 			def_model := opencode_config_default_model(os.get_env("HOME", context.temp_allocator))
-			if text, ok := models_run_capture({bin, "models", "--verbose"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT); ok && len(text) > 0 {
+			xenv := accounts_view_probe_env(.OpenCode)
+			if text, ok := models_run_capture({bin, "models", "--verbose"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT, xenv); ok && len(text) > 0 {
 				acp_models_keep_opencode_verbose(m.id, text, def_model)
-			} else if text2, ok2 := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT); ok2 {
+			} else if text2, ok2 := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT, xenv); ok2 {
 				acp_models_keep_lines(m.id, text2)
 			}
 		}
@@ -836,7 +839,7 @@ models_refresh_work :: proc "c" (_: rawptr) {
 	}
 	if m, has := acp_manifest_by_id("grok-build"); has {
 		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
-			if text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT); ok && len(text) > 0 {
+			if text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT, accounts_view_probe_env(.Grok)); ok && len(text) > 0 {
 				acp_models_keep_grok(m.id, text)
 			}
 		}

@@ -792,7 +792,8 @@ limits_probe_claude :: proc(pl: ^Provider_Limits, now: i64) -> bool {
 	if len(bin) == 0 do return false
 	argv := []string{bin, "-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose"}
 	req := `{"type":"control_request","request_id":"` + CLAUDE_USAGE_REQUEST_ID + `","request":{"subtype":"get_usage","skip_behaviors":true}}` + "\n"
-	out, ok := limits_run_cli(argv, lim_probe_env(lim_dir_of(bin)), req, CLAUDE_USAGE_REQUEST_ID, true, 20_000)
+	env := env_with_overrides(lim_probe_env(lim_dir_of(bin)), accounts_view_probe_env(.Claude))
+	out, ok := limits_run_cli(argv, env, req, CLAUDE_USAGE_REQUEST_ID, true, 20_000)
 	if !ok do return false
 	return limits_parse_claude_usage_output(out, CLAUDE_USAGE_REQUEST_ID, pl, now)
 }
@@ -804,7 +805,8 @@ limits_probe_codex :: proc(pl: ^Provider_Limits, now: i64) -> bool {
 		req := `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"clientInfo":{"name":"diri","version":"1.0"}}}` + "\n" +
 			`{"jsonrpc":"2.0","method":"initialized"}` + "\n" +
 			`{"jsonrpc":"2.0","id":2,"method":"account/rateLimits/read","params":null}` + "\n"
-		out, ok := limits_run_cli(argv, lim_probe_env(lim_dir_of(bin)), req, `{"id":2,`, false, 20_000)
+		env := env_with_overrides(lim_probe_env(lim_dir_of(bin)), accounts_view_probe_env(.Codex))
+		out, ok := limits_run_cli(argv, env, req, `{"id":2,`, false, 20_000)
 		if ok && limits_parse_codex_appserver_output(out, pl, now) do return true
 	}
 	// Fallback: what Codex last recorded in its own session log.

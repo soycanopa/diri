@@ -222,7 +222,13 @@ resolve_codex_creds :: proc(s: ^Accounts_Store, acc: ^Account, home: string) -> 
 		return slot, d, lok
 	}
 	if rp.valid_slot(acc.id) do slot = acc.id
-	// Prefer the live file when this account is currently active (Codex refreshes tokens in place).
+	// An isolated Diri account refreshes its own slot auth.json (CODEX_HOME); the CLI's live
+	// auth.json belongs to the CLI's login and is never read for it.
+	if len(acc.store) == 0 {
+		d, sok := read_regular_small(fmt.tprintf("%s/auth.json", accounts_slot_dir(s, acc)))
+		return slot, d, sok
+	}
+	// Legacy Diri 1.0 store accounts keep the live-file refresh compatibility path.
 	if s.active[.Codex] == acc.id {
 		if d, lok := read_regular_small(live); lok {
 			id, _ := accounts_codex_identity(d)
