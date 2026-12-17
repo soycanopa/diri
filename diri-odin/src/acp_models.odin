@@ -504,6 +504,43 @@ acp_models_keep_opencode_verbose :: proc(agent_id, text: string, default_model :
 	}
 }
 
+// `grok models`: header lines, then one `  - id` or `  * id (default)` line per available model.
+// Logged out it lists only the `default` pseudo-model, which is not a real model. Returns false
+// when no real model was listed so a failed or logged-out probe keeps the previous list.
+acp_models_parse_grok :: proc(text: string, old: []Acp_Model, allocator := context.temp_allocator) -> (out: [dynamic]Acp_Model, ok: bool) {
+	out = make([dynamic]Acp_Model, 0, 32, allocator)
+	in_list := false
+	rest := text
+	for raw in strings.split_lines_iterator(&rest) {
+		line := strings.trim_space(raw)
+		if !in_list {
+			if strings.has_prefix(strings.to_lower(line, context.temp_allocator), "available models:") do in_list = true
+			continue
+		}
+		if len(line) == 0 || (line[0] != '-' && line[0] != '*') do continue
+		item := strings.trim_space(line[1:])
+		if len(item) == 0 do continue
+		id := item
+		if i := strings.index_any(item, " \t"); i > 0 do id = item[:i]
+		if id == "default" || strings.contains_any(id, "\x1b") do continue
+		m := Acp_Model{id = strings.clone(id, allocator), name = strings.clone(id, allocator)}
+		for o in old do if o.id == id {
+			if len(o.name) > 0 do m.name = strings.clone(o.name, allocator)
+			m.efforts = o.efforts
+			break
+		}
+		append(&out, m)
+	}
+	return out, len(out) > 0
+}
+
+acp_models_keep_grok :: proc(agent_id, text: string) {
+	old := acp_models(agent_id)
+	out, ok := acp_models_parse_grok(text, old, context.temp_allocator)
+	if !ok do return
+	acp_models_keep(agent_id, out[:])
+}
+
 // ── Names ────────────────────────────────────────────────────────────────────
 
 // "OpenCode/Big Pickle" -> "Big Pickle", and who serves it: "OpenCode".
@@ -637,4 +674,27 @@ test_acp_model_names :: proc(t: ^testing.T) {
 	testing.expect_value(t, acp_model_label("acp:opencode/opencode-go/beam-contributor"), "beam-contributor")
 	spec := model_spec_by_id("acp:opencode/opencode-go/beam-contributor")
 	testing.expect(t, spec.provider == .Acp && spec.id == "acp:opencode/opencode-go/beam-contributor" && spec.logo_id == 4)
+}
+
+@(test)
+test_acp_models_grok_list :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	head :: "You are logged in with cursor.com.\n\nDefault model: grok-4.7\n\nAvailable models:\n"
+	text := head +
+		"  - default\n" +
+		"  * grok-4.7 (default)\n" +
+		"  - grok-4.6\n" +
+		"  - claude-opus-5-5\n" +
+		"  - claude-opus-5\n" +
+		"\n"
+	out, ok := acp_models_parse_grok(text, nil, context.temp_allocator)
+	testing.expect(t, ok && len(out) == 4)
+	testing.expect(t, out[0].id == "grok-4.7" && out[1].id == "grok-4.6" && out[3].id == "claude-opus-5", "real model ids, default pseudo-model skipped")
+	// Logged out: only `default`, so no real list and an earlier one stays.
+	out2, ok2 := acp_models_parse_grok("You are not authenticated.\n\nDefault model: default\n\nAvailable models:\n  * default (default)\n", nil, context.temp_allocator)
+	testing.expect(t, !ok2 && len(out2) == 0)
+	acp_models_keep_grok("grok-vtest", text)
+	testing.expect_value(t, len(acp_models("grok-vtest")), 4)
+	acp_models_keep_grok("grok-vtest", "You are not authenticated.\n\nAvailable models:\n  * default (default)\n")
+	testing.expect_value(t, len(acp_models("grok-vtest")), 4)
 }

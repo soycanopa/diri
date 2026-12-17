@@ -25,7 +25,7 @@ Model_Spec :: struct {
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
 }
 
-MAX_MODELS :: 32 // 4 providers * MODEL_LISTED_PER_PROVIDER
+MAX_MODELS :: 128 // 4 providers * MODEL_LISTED_PER_PROVIDER (mention autocomplete buffer)
 
 Model_Str_Storage :: struct {
 	id:    [64]u8,

@@ -23,7 +23,7 @@ import "core:sync"
 import "core:time"
 
 MODEL_KNOWN_CAP           :: 96
-MODEL_LISTED_PER_PROVIDER :: 8 // providers * 8 == MAX_MODELS (mention autocomplete buffer)
+MODEL_LISTED_PER_PROVIDER :: 32 // every provider's available models; MAX_MODELS covers 4 * 32
 MODEL_CACHE_TTL_SECS      :: 60 * 60
 MODEL_RETRY_SECS          :: 5 * 60
 MODEL_PROBE_TIMEOUT       :: 20 * time.Second
@@ -121,7 +121,7 @@ model_bank_push :: proc(b: ^Model_Bank, e: Model_Entry) -> bool {
 	return true
 }
 
-// Builds a bank: listed entries first (Claude, Codex, Gemini; at most
+// Builds a bank: listed entries first (every provider's available models, up to
 // MODEL_LISTED_PER_PROVIDER each), then every other entry for name lookups.
 model_bank_build :: proc(per: ^[Agent_Provider][dynamic]Model_Entry, status: [Agent_Provider]Model_Provider_Status, fetched_at: i64, allocator := context.allocator) -> ^Model_Bank {
 	b := new(Model_Bank, allocator)
@@ -164,8 +164,9 @@ model_bank_entries :: proc(b: ^Model_Bank, p: Agent_Provider, out: ^[dynamic]Mod
 // ── Source parsers (pure; strings are allocated with `allocator`) ───────────
 
 // Claude: NDJSON output of `claude -p --input-format stream-json --output-format stream-json`
-// after an `initialize` control request. Models without `overflow` are the picker list; the
-// `default` pseudo-entry is skipped. Short aliases (`opus`) name their resolved model.
+// after an `initialize` control request. Every real model is listed, including the older
+// overflow entries, so Settings › Providers can show and toggle all of them; the `default`
+// pseudo-entry is skipped. Short aliases (`opus`) name their resolved model and stay unlisted.
 models_parse_claude_init :: proc(text: string, out: ^[dynamic]Model_Entry, allocator := context.allocator) -> bool {
 	rest := text
 	for line in strings.split_lines_iterator(&rest) {
@@ -209,7 +210,7 @@ models_parse_claude_init :: proc(text: string, out: ^[dynamic]Model_Entry, alloc
 					}
 				}
 			}
-			append(out, Model_Entry{id = strings.clone(resolved, allocator), label = label, short = short, provider = .Claude, listed = !json_obj_bool(m, "overflow", false), efforts = efforts})
+			append(out, Model_Entry{id = strings.clone(resolved, allocator), label = label, short = short, provider = .Claude, listed = true, efforts = efforts})
 			if len(value) > 0 && value != resolved && !strings.contains(value, "[") {
 				append(out, Model_Entry{id = strings.clone(value, allocator), label = label, short = short, provider = .Claude, listed = false, efforts = efforts})
 			}
@@ -285,8 +286,8 @@ model_effort_variant_id :: proc(spec: Model_Spec, e: Effort_Level) -> string {
 }
 
 // Gemini: `agy models` prints `id<TAB>display name` lines. Effort variants of one model are
-// listed once (the `-high` variant when present, else the first). Claude models hosted by agy
-// stay unlisted here; the Claude provider lists Claude models.
+// listed once (the `-high` variant when present, else the first). Every base model agy offers,
+// including the Claude models it hosts, is listed; effort variants stay unlisted.
 models_parse_agy_list :: proc(text: string, out: ^[dynamic]Model_Entry, allocator := context.allocator) -> bool {
 	start := len(out)
 	rest := text
@@ -306,7 +307,6 @@ models_parse_agy_list :: proc(text: string, out: ^[dynamic]Model_Entry, allocato
 	// Pick one listed variant per base name, in the order agy reports them.
 	for i in start ..< len(out) {
 		e := &out[i]
-		if strings.has_prefix(e.id, "claude-") do continue
 		base := model_effort_base(e.id)
 		already := false
 		for j in start ..< len(out) {
@@ -613,6 +613,13 @@ model_provider_status :: proc(p: Agent_Provider) -> Model_Provider_Status {
 	return models_bank().status[p]
 }
 
+// Every known spec, including entries after the listed slice (Settings › Providers lists agents
+// that no model row does). May be empty.
+model_bank_all_specs :: proc() -> []Model_Spec {
+	b := models_bank()
+	return b.specs[:b.count]
+}
+
 models_refresh_in_flight :: proc() -> bool {
 	return g_model_refresh_in_flight
 }
@@ -827,6 +834,13 @@ models_refresh_work :: proc "c" (_: rawptr) {
 			pi_models_probe(bin)
 		}
 	}
+	if m, has := acp_manifest_by_id("grok-build"); has {
+		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
+			if text, ok := models_run_capture({bin, "models"}, "", diri_ensure_data_dir(), filepath.dir(bin), MODEL_PROBE_TIMEOUT); ok && len(text) > 0 {
+				acp_models_keep_grok(m.id, text)
+			}
+		}
+	}
 	for p in Agent_Provider {
 		// A failed probe keeps the last real list rather than blanking the picker.
 		if status[p] == .Empty && prev.status[p] == .Ok {
@@ -885,7 +899,8 @@ models_refresh_maybe :: proc(force := false) {
 	b := models_bank()
 	opencode_stale := model_index_by_id("acp:opencode") >= 0 && acp_models_needs_refresh("opencode")
 	pi_stale := model_index_by_id("acp:pi") >= 0 && acp_models_needs_refresh("pi")
-	if !force && !opencode_stale && !pi_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
+	grok_stale := model_index_by_id("acp:grok-build") >= 0 && acp_models_needs_refresh("grok-build")
+	if !force && !opencode_stale && !pi_stale && !grok_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
 	g_model_refresh_last_attempt = now
 	g_model_refresh_in_flight = true
 	diri_os_dispatch_async_bg(models_refresh_work, models_refresh_done, nil)

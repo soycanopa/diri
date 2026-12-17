@@ -78,7 +78,7 @@ test_model_picker_frames :: proc(t: ^testing.T) {
 	// Two other chats ran Sonnet and a GPT model more recently: they lead the list.
 	sonnet, gpt := "", ""
 	for m in cat {
-		if m.provider == .Claude && contains_ci(m.label, "sonnet") do sonnet = m.id
+		if m.provider == .Claude && len(sonnet) == 0 && contains_ci(m.label, "sonnet") do sonnet = m.id
 		if m.provider == .Codex && len(gpt) == 0 do gpt = m.id
 	}
 	if !testing.expect(t, len(sonnet) > 0 && len(gpt) > 0, "catalog has Sonnet and a GPT") do return

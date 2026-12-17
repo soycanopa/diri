@@ -51,10 +51,10 @@ test_models_parse_claude_init :: proc(t: ^testing.T) {
 	alias, ok_a := entry_find(es[:], "opus")
 	testing.expect(t, ok_a && !alias.listed && alias.label == "Claude Opus 5.5", "short alias names its resolved model, unlisted")
 	old, ok_o := entry_find(es[:], "claude-haiku-4-5-20251001")
-	testing.expect(t, ok_o && !old.listed, "overflow models are known but not listed")
+	testing.expect(t, ok_o && old.listed, "overflow models are available and listed")
 	listed := 0
 	for e in es do if e.listed do listed += 1
-	testing.expect_value(t, listed, 4) // opus, fable, sonnet, haiku
+	testing.expect_value(t, listed, 7) // 4 primary + 3 overflow models; aliases stay unlisted
 
 	none := make([dynamic]Model_Entry, 0, 4, context.temp_allocator)
 	testing.expect(t, !models_parse_claude_init(`{"type":"system"}`, &none, context.temp_allocator))
@@ -85,15 +85,16 @@ test_models_parse_agy_list :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(es), 9) // the "Fetching..." banner is not a model
 	listed := make([dynamic]string, 0, 8, context.temp_allocator)
 	for e in es do if e.listed do append(&listed, e.id)
-	// One entry per base model (the -high variant), in agy's order; agy-hosted Claude unlisted.
-	// Orchestrator variants are distinct models, not effort levels.
-	testing.expect_value(t, len(listed), 5)
-	if len(listed) == 5 {
+	// One entry per base model (the -high variant), in agy's order; the Claude model agy hosts
+	// is listed too. Orchestrator variants are distinct models, not effort levels.
+	testing.expect_value(t, len(listed), 6)
+	if len(listed) == 6 {
 		testing.expect_value(t, listed[0], "gemini-4-neon-high")
 		testing.expect_value(t, listed[1], "gemini-4-carbon-high")
 		testing.expect_value(t, listed[2], "gemini-4-hydrogen-high")
 		testing.expect_value(t, listed[3], "gemini-pro-orchestrator-neon")
 		testing.expect_value(t, listed[4], "gemini-pro-orchestrator")
+		testing.expect_value(t, listed[5], "claude-opus-5-5-high")
 	}
 	low, ok := entry_find(es[:], "gemini-4-neon-low")
 	testing.expect(t, ok && !low.listed && low.label == "Gemini 4 Neon (Low)" && low.provider == .Gemini)
@@ -135,7 +136,7 @@ test_models_empty_provider_is_honest :: proc(t: ^testing.T) {
 	for i in 0 ..< b.listed {
 		testing.expect_value(t, b.specs[i].provider, Agent_Provider.Claude)
 	}
-	testing.expect_value(t, b.listed, 4)
+	testing.expect_value(t, b.listed, 7)
 }
 
 @(test)
