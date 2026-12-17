@@ -675,23 +675,9 @@ picker_tabs_layout :: proc(popup: Rect, cat: []Model_Spec) -> (rects: [5]Rect, t
 	tabs, n = picker_tabs_for(cat)
 	bar := picker_tabs_rect(popup)
 	inner := Rect{bar.x + 2, bar.y + 2, max(0, bar.w - 4), max(0, bar.h - 4)}
-	nat: [5]f32
-	tab_pt: f32 = 11.5
-	total: f32 = 0
+	slot_w := n > 0 ? inner.w / f32(n) : inner.w
 	for i in 0 ..< n {
-		label := picker_tab_label(tabs[i], g_app.locale)
-		w := measure_text(label, tab_pt, .Regular)
-		if tabs[i] == .Favorites do w += 14.0
-		nat[i] = max(36.0, w + 16.0)
-		total += nat[i]
-	}
-	x := inner.x
-	rem := inner.w
-	for i in 0 ..< n {
-		w := i == n - 1 ? rem : clamp(nat[i] / max(1, total) * inner.w, 28.0, rem)
-		rects[i] = Rect{x, inner.y, w, inner.h}
-		x += w
-		rem -= w
+		rects[i] = Rect{inner.x + f32(i) * slot_w, inner.y, slot_w, inner.h}
 	}
 	return
 }
@@ -1119,6 +1105,12 @@ model_picker_draw_popup :: proc(dl: ^Draw_List, popup, trigger: Rect, cat: []Mod
 }
 
 @(private = "file")
+picker_tab_pill :: proc(slot: Rect) -> Rect {
+	w := min(34.0, max(16.0, slot.w - 2.0))
+	return Rect{slot.x + (slot.w - w) * 0.5, slot.y, w, slot.h}
+}
+
+@(private = "file")
 draw_picker_tabs :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, my: f32, th: ^Theme) {
 	bar := picker_tabs_rect(popup)
 	draw_rect(dl, bar, th.hover_fill, bar.h * 0.5, th.border, 1.0)
@@ -1127,26 +1119,31 @@ draw_picker_tabs :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, my:
 	for i in 0 ..< n do if tabs[i] == g_picker.tab do active = i
 	if active >= n do active = 0
 	if n > 0 {
-		ar := rects[active]
+		ar := picker_tab_pill(rects[active])
 		thumb := th.dark ? th.surfaces[3] : th.surfaces[1]
 		if !th.dark do draw_shadow(dl, ar, ar.h * 0.5, 4.0, 1.0, Color{0, 0, 0, 0.05})
 		draw_rect(dl, ar, thumb, ar.h * 0.5, th.border, 0.5)
 	}
-	tab_pt: f32 = 11.5
 	for i in 0 ..< n {
 		r := rects[i]
 		hov := rect_contains(r, mx, my)
-		col := (i == active || hov) ? th.text : th.text_secondary
+		on := i == active
+		tx, ty := r.x + r.w * 0.5, r.y + r.h * 0.5
 		label := picker_tab_label(tabs[i], g_app.locale)
-		if tabs[i] == .Favorites {
-			lw := measure_text(label, tab_pt, .Regular)
-			total := lw + 14.0
-			sx := r.x + (r.w - total) * 0.5
-			draw_ui_icon(dl, .Star, sx + 5.0, r.y + r.h * 0.5, 10.5, col)
-			draw_text_ellipsized(dl, label, sx + 14.0, r, lw + 1.0, tab_pt, col, .Regular)
-		} else {
-			draw_text_center(dl, label, r, tab_pt, col, .Regular)
+		switch tabs[i] {
+		case .Claude, .Codex, .Antigravity:
+			prov, _ := picker_tab_provider(tabs[i])
+			logo := model_logo_for_provider(prov)
+			col := on ? agent_logo_tint(logo, th) : (hov ? th.text : th.text_muted)
+			draw_agent_logo(dl, logo, tx, ty, 14.5, col)
+		case .Other:
+			col := (on || hov) ? th.text : th.text_muted
+			draw_ui_icon(dl, .Dots_Horizontal, tx, ty, 14.5, col)
+		case .Favorites:
+			col := (on || hov) ? th.text : th.text_muted
+			draw_ui_icon(dl, .Star_Filled, tx, ty, 13.5, col)
 		}
+		tip(r, label, "", 7600 + i)
 	}
 }
 
