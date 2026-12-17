@@ -1007,8 +1007,8 @@ mention_pill_colors :: proc(logo_id: i32, th: ^Theme) -> (bg, border, text_col, 
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.16 : 0.12}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.30 : 0.24}
 		text_col = th.dark ? rgba_hex(0xF3A68A) : rgba_hex(0xA64B2A)
-	case 3: // Gemini blue
-		accent := rgba_hex(0x4F8FF7)
+	case 3: // Antigravity blue
+		accent := rgba_hex(0x3186FF)
 		bg = Color{accent[0], accent[1], accent[2], th.dark ? 0.17 : 0.12}
 		border = Color{accent[0], accent[1], accent[2], th.dark ? 0.32 : 0.24}
 		text_col = th.dark ? rgba_hex(0x93C5FD) : rgba_hex(0x1D5FD1)

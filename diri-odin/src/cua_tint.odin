@@ -22,7 +22,7 @@ cua_tint_for_logo :: proc(logo_id: i32, allocator := context.temp_allocator) -> 
 cua_tint_for_agent :: proc(agent: Computer_Use_Agent, allocator := context.temp_allocator) -> string {
 	#partial switch agent {
 	case .Claude: return cua_tint_for_logo(0, allocator)
-	case .Agy:    return cua_tint_for_logo(3, allocator) // Gemini
+	case .Agy:    return cua_tint_for_logo(3, allocator) // Antigravity
 	}
 	return ""
 }
@@ -30,7 +30,7 @@ cua_tint_for_agent :: proc(agent: Computer_Use_Agent, allocator := context.temp_
 @(test)
 test_cua_tint_matches_sidebar_icons :: proc(t: ^testing.T) {
 	testing.expect_value(t, cua_tint_for_agent(.Claude), "D97857") // agent_logo_tint(0), Claude coral
-	testing.expect_value(t, cua_tint_for_agent(.Agy), "4F8FFA")    // agent_logo_tint(3), Gemini blue
+	testing.expect_value(t, cua_tint_for_agent(.Agy), "3186FF")    // agent_logo_tint(3), Antigravity blue
 	testing.expect_value(t, cua_tint_for_agent(.Codex), "")        // monochrome mark: cursor's neutral colour
 	cfg, ok := computer_use_mcp_config_json("/x/diri-cua", .Claude, "", "", context.temp_allocator)
 	testing.expect(t, ok && strings.contains(cfg, `"DIRI_CUA_TINT":"D97857"`), cfg)

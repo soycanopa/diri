@@ -311,12 +311,12 @@ draw_ff_thinking_steps :: proc(
 }
 
 // Brand-accurate tint for each official SVG agent & captured-link brand logo
-// 0=Claude, 1=Codex, 2=Pi, 3=Gemini, 4=OpenCode, 5=Aider, 6=Amp
+// 0=Claude, 1=Codex, 2=Pi, 3=Antigravity, 4=OpenCode, 5=Aider, 6=Amp
 // 7=GitHub, 8=Slack, 9=Linear, 10=Notion, 11=Figma, 12=Vercel, 15=Grok
 agent_logo_tint :: proc(logo_id: i32, th: ^Theme) -> Color {
 	switch logo_id {
 	case 0:  return Color{0.85, 0.47, 0.34, 1.0} // Claude coral (#D97757)
-	case 3:  return Color{0.31, 0.56, 0.98, 1.0} // Google Gemini blue
+	case 3:  return Color{0.192, 0.525, 1.0, 1.0} // Antigravity blue (#3186FF)
 	case 7:  return th.text                       // GitHub monochrome
 	case 8:  return Color{0.88, 0.24, 0.44, 1.0} // Slack magenta-rose
 	case 9:  return Color{0.44, 0.50, 0.94, 1.0} // Linear indigo (#5E6AD2)

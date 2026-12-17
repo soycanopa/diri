@@ -1307,7 +1307,7 @@ agent_brand_color :: proc(logo_id: i32, th: ^Theme, muted: bool = false) -> Colo
 	case 0: return rgba_hex(0xD97757) // Claude terracotta
 	case 1: return th.text            // Codex / OpenAI crisp ink
 	case 2: return th.status_active   // Pi emerald
-	case 3: return rgba_hex(0x60A5FA) // Gemini blue
+	case 3: return rgba_hex(0x3186FF) // Antigravity blue
 	case 4: return th.text_secondary  // OpenCode
 	case 5: return th.status_active   // Aider
 	case 6: return rgba_hex(0xF59E0B) // Amp amber

@@ -35,7 +35,7 @@ usage_provider_chart_color :: proc(p: Usage_Provider, th: ^Theme) -> Color {
 	switch p {
 	case .Claude:   return rgba_hex(0xCF876D) // Official Diri 1.0 warm terracotta
 	case .Codex:    return th.dark ? rgba_hex(0x60A5FA) : rgba_hex(0x2563EB)
-	case .Gemini:   return th.dark ? rgba_hex(0xA78BFA) : rgba_hex(0x7C3AED)
+	case .Gemini:   return rgba_hex(0x3186FF) // Antigravity blue
 	case .Pi:       return th.dark ? rgba_hex(0x34D399) : rgba_hex(0x059669)
 	case .OpenCode: return th.dark ? rgba_hex(0xFBBF24) : rgba_hex(0xD97706)
 	}
