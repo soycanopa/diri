@@ -136,6 +136,40 @@ toolbar_draw_split_btn :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, hov, op
 	tip_hov(hov && !open, r, tr(app.locale, .Tip_Split_Menu))
 }
 
+// Branch badge shown after the conversation title: git icon + branch name.
+TOOLBAR_BADGE_PT :: f32(11.5)
+TOOLBAR_BADGE_H :: f32(22)
+TOOLBAR_BADGE_TEXT_MAX :: f32(180)
+
+toolbar_title_branch_info :: proc(app: ^App_State) -> (label: string, w: f32, ok: bool) {
+	wi := &app.ws_inspect
+	if !wi.is_git_repo do return
+	if wi.branch_len > 0 {
+		label = string(wi.branch_buf[:wi.branch_len])
+	} else if wi.detached {
+		label = "Detached HEAD"
+	} else {
+		return
+	}
+	tw := min(measure_text(label, TOOLBAR_BADGE_PT, .Medium), TOOLBAR_BADGE_TEXT_MAX)
+	return label, 29 + tw, true
+}
+
+toolbar_title_branch_width :: proc(app: ^App_State) -> f32 {
+	_, w, ok := toolbar_title_branch_info(app)
+	return ok ? w : 0
+}
+
+toolbar_draw_title_branch :: proc(dl: ^Draw_List, app: ^App_State, x, cy: f32, th: ^Theme) -> Rect {
+	label, w, ok := toolbar_title_branch_info(app)
+	if !ok do return {}
+	r := Rect{x, cy - TOOLBAR_BADGE_H * 0.5, w, TOOLBAR_BADGE_H}
+	draw_rect(dl, r, Color{0, 0, 0, 0}, r.h * 0.5, th.border, 1.0)
+	draw_ui_icon(dl, .Git_Branch_02, r.x + 11.5, cy, 11.5, th.text_muted)
+	draw_text_ellipsized(dl, label, r.x + 20.0, r, max(0, r.w - 29.0), TOOLBAR_BADGE_PT, th.text_secondary, .Medium)
+	return r
+}
+
 // Mark, trail and activity for one session's header row. `right` is where the row must stop.
 toolbar_pane_header :: proc(
 	dl: ^Draw_List,

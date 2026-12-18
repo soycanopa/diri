@@ -6917,7 +6917,20 @@ app_frame :: proc "c" (
 				}
 				if pr.y <= sheet.y + 0.5 && pr.x + pr.w >= sheet.x + sheet.w - 0.5 do bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, pa.kind == .Diff ? 400 : 160) // update_ready.odin
 				if pa.kind == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, pr.y, hdr_h, mx, my, blocked) - 8.0
-				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, bc_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
+				badge_w := (is_foc && (pa.kind == .Chat || pa.kind == .Terminal)) ? toolbar_title_branch_width(&g_app) : f32(0)
+				header_right := bc_right
+				if badge_w > 0 {
+					if bc_right - (bc_x + TOOLBAR_MARK_W) > badge_w + 56.0 {
+						header_right = bc_right - badge_w - 10.0
+					} else {
+						badge_w = 0
+					}
+				}
+				anim |= toolbar_pane_header(&dl, &g_app, pi, ai, bc_x, header_right, pr.y, hdr_h, is_foc, false, &th, mx, my, blocked, dt)
+				if badge_w > 0 {
+					badge_x := bc_trail_right(pi, bc_x + TOOLBAR_MARK_W) + 10.0
+					_ = toolbar_draw_title_branch(&dl, &g_app, badge_x, hdr_cy, &th) // toolbar.odin
+				}
 
 				// Native WKWebView Browser preview pane!
 				if pa.kind == .Browser {
@@ -7193,8 +7206,23 @@ app_frame :: proc "c" (
 				}
 				bc_right = update_note_toolbar_room(&g_app, bc_x, bc_right, hdr_cy, a.kind == .Diff ? 400 : 160) // update_ready.odin
 				if a.kind == .Diff do bc_right = diff_view_draw_header(&dl, &th, bc_right, sheet.y, hdr_h, mx, my, blocked) - 8.0
+				// Reserve room beside the title for its branch badge; the workspace button on
+				// the right keeps its original icon.
+				badge_w := (a.kind == .Chat || a.kind == .Terminal) ? toolbar_title_branch_width(&g_app) : f32(0)
+				header_right := bc_right
+				if badge_w > 0 {
+					if bc_right - (bc_x + TOOLBAR_MARK_W) > badge_w + 56.0 {
+						header_right = bc_right - badge_w - 10.0
+					} else {
+						badge_w = 0
+					}
+				}
 				// The project leads the trail only when the sidebar, which names it, is hidden.
-				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, bc_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
+				anim |= toolbar_pane_header(&dl, &g_app, BC_MAIN_SLOT, g_app.active_agent, bc_x, header_right, sheet.y, hdr_h, true, !g_app.sidebar_open, &th, mx, my, blocked, dt) // toolbar.odin
+				if badge_w > 0 {
+					bx := bc_trail_right(BC_MAIN_SLOT, bc_x + TOOLBAR_MARK_W) + 10.0
+					_ = toolbar_draw_title_branch(&dl, &g_app, bx, hdr_cy, &th) // toolbar.odin
+				}
 
 				// The branch, readable, opens the workspace popover (ws_popover.odin)
 				ws_open := behavior_is_open(&g_app.beh, ID_WORKSPACE_POPOVER)
