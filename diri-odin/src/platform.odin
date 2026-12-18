@@ -807,9 +807,13 @@ draw_text_ellipsized :: proc(
 	key := text_fit_key(text, size_pt, max_w, style)
 	cut, known := text_fit_lookup(key)
 	if !known {
-		cut, _ = text_fit_prefix(text, max_w, size_pt, style) // text_wrap_fit.odin
-		if cut == len(text) do cut = -1
-		else do cut, _ = text_fit_prefix(text, max_w - measure_text(ell, size_pt, style), size_pt, style)
+		if measure_text(text, size_pt, style) <= max_w + 0.5 {
+			cut = -1 // fits whole; ignore sub-pixel rounding between layout width and shaping
+		} else {
+			cut, _ = text_fit_prefix(text, max_w, size_pt, style) // text_wrap_fit.odin
+			if cut == len(text) do cut = -1
+			else do cut, _ = text_fit_prefix(text, max_w - measure_text(ell, size_pt, style), size_pt, style)
+		}
 		text_fit_store(key, cut)
 	}
 	if cut < 0 do return draw_text(dl, text, x, baseline, size_pt, color, style)

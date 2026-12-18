@@ -161,7 +161,10 @@ bc_layout :: proc(steps: []Bc_Crumb, text_ws: []f32, x, y, h, max_w: f32, m: Bc_
 		if c.kind == .Current do w = max(0, min(w, right - cx))
 		c.r = Rect{cx, cy, w, m.h}
 		if c.kind == .Current {
-			c.text_w = max(0, w - 2 * m.pad)
+			// The natural width went through pad + text + pad: subtracting the padding back
+			// can lose a few ulps, so keep the measured width when the whole label fits.
+			room := max(0, w - 2 * m.pad)
+			c.text_w = text_ws[i] <= room + 0.001 ? text_ws[i] : room
 		} else {
 			c.text_w = max(0, w - m.pad - m.gap - m.sep - m.pad_sep)
 		}
@@ -599,4 +602,16 @@ test_bc_layout_truncation_and_ellipsis :: proc(t: ^testing.T) {
 	// Crumbs are 28pt high, centred in the header.
 	testing.expect_value(t, lay.crumbs[0].r.h, f32(28))
 	testing.expect_value(t, lay.crumbs[0].r.y, f32(6))
+}
+
+@(test)
+test_bc_layout_short_current_keeps_measured_width :: proc(t: ^testing.T) {
+	m := bc_metrics(.Default)
+	steps := [1]Bc_Crumb{{kind = .Current, agent = 1}}
+	tws := [1]f32{28.198786}
+	lay: Bc_Layout
+	bc_layout(steps[:], tws[:], 0, 0, 36, 680, m, &lay)
+	testing.expect_value(t, lay.n, 1)
+	testing.expect(t, !lay.crumbs[0].cut, "a short label that fits is never ellipsized")
+	testing.expect_value(t, lay.crumbs[0].text_w, f32(28.198786))
 }
