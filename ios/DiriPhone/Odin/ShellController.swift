@@ -11,6 +11,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     private let model: AppModel
     private let follower = Follower()
     private let sidebar: SidebarController
+    private let sessions: SessionsController
     private let sheet = UIView()
     private let border = BorderedView()
     private let header = SheetHeader()
@@ -45,6 +46,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     init(model: AppModel) {
         self.model = model
         sidebar = SidebarController(model: model)
+        sessions = SessionsController(model: model)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -53,8 +55,9 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     var layout: ShellLayout { ShellLayout(width: view.bounds.width, insets: view.safeAreaInsets, scale: Odin.scale) }
     private var wide: Bool { layout.mode == .split }
     private var sidebarWidth: CGFloat { layout.sidebarWidth }
-    /// How far the sheet slides to show the whole sidebar.
-    private var reveal: CGFloat { view.safeAreaInsets.left + sidebarWidth }
+    /// How far the sheet slides to show the whole sidebar (or the full-screen
+    /// Sessions view on a phone).
+    private var reveal: CGFloat { wide ? view.safeAreaInsets.left + sidebarWidth : view.bounds.width }
     private var travel: SheetTravel { SheetTravel(reveal: reveal, room: view.bounds.width - reveal) }
     private static let spring = Spring(settling: 0.36)
     /// What the sheet shows, for tests.
@@ -71,6 +74,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         view.addSubview(sidebar.view)
         sidebar.didMove(toParent: self)
         sidebar.onOpen = { [weak self] in self?.open($0) }
+        addChild(sessions)
+        view.addSubview(sessions.view)
+        sessions.didMove(toParent: self)
+        sessions.onOpen = { [weak self] in self?.open($0) }
         header.more.opens { [weak self] in
             guard let self, let session = model.selectedSessionID.flatMap(model.session) else { return UIMenu() }
             return menu(session)
@@ -182,22 +189,28 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
             let x = safe.left + (sidebarHidden ? inset : width)
             frame = CGRect(x: x, y: inset, width: bounds.width - x - inset, height: bounds.height - inset * 2)
             radius = Odin.pt(14)
+            sidebar.view.isHidden = false
             sidebar.view.alpha = sidebarHidden ? 0 : 1
+            sessions.view.isHidden = true
             cover.isHidden = true
         } else {
-            frame = CGRect(x: reveal * progress, y: 0, width: bounds.width, height: bounds.height)
-            // Rounded like the phone itself while it is off the edge.
-            radius = min(1, progress * 8) * 44
-            sidebar.view.alpha = 1
-            sidebar.view.transform = .identity
-            cover.isHidden = progress == 0
+            // On a phone Sessions is its own full-screen view; the chat sheet
+            // slides completely off it instead of becoming a sidebar.
+            frame = CGRect(x: bounds.width * progress, y: 0, width: bounds.width, height: bounds.height)
+            radius = 0
+            sidebar.view.isHidden = true
+            sidebar.view.alpha = 0
+            sessions.view.isHidden = false
+            sessions.view.frame = bounds
+            cover.isHidden = true
         }
         sheet.frame = frame
         sheet.layer.cornerRadius = radius
         border.frame = sheet.bounds
         border.layer.cornerRadius = radius
-        border.isHidden = !wide && progress == 0
-        sidebar.view.accessibilityElementsHidden = !wide && progress == 0
+        border.isHidden = !wide
+        sidebar.view.accessibilityElementsHidden = !wide
+        sessions.view.accessibilityElementsHidden = wide || progress < 0.5
         body.accessibilityElementsHidden = !wide && progress > 0.5
         header.accessibilityElementsHidden = body.accessibilityElementsHidden
 
@@ -230,7 +243,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         if open { view.endEditing(true) }
         feel(open)
         let target: CGFloat = open ? 1 : 0
-        cover.isHidden = false
+        cover.isHidden = true
         guard !UIAccessibility.isReduceMotionEnabled else { progress = target; place(); return }
         let spring = Self.spring, position = progress * reveal
         let speed = travel.velocity(finger: velocity, at: position, spring: spring)
@@ -628,7 +641,10 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
     }
 
     private func step(_ by: Int) {
-        if let id = sidebar.neighbour(of: model.selectedSessionID, step: by) { model.selectedSessionID = id }
+        let source: SidebarController? = wide ? sidebar : nil
+        let id = source?.neighbour(of: model.selectedSessionID, step: by)
+            ?? sessions.neighbour(of: model.selectedSessionID, step: by)
+        if let id { model.selectedSessionID = id }
     }
 }
 
