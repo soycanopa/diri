@@ -237,6 +237,53 @@ final class ScreenshotTests: XCTestCase {
         app.terminate()
     }
 
+    func testCaptureSettings() {
+        let app = launch()
+        settle(1)
+        app.any("settings").tap()
+        settle(1)
+        save("settings-main")
+        app.swipeUp()
+        settle(0.5)
+        save("settings-main-bottom")
+        app.swipeDown()
+        settle(0.5)
+        app.any("settings-providers").tap()
+        settle(1.5)
+        save("settings-providers")
+        app.staticTexts["provider-row-claude"].firstMatch.tap()
+        settle(0.8)
+        save("settings-provider-claude")
+        app.any("settings-back").tap()
+        settle(0.6)
+        app.any("settings-back").tap()
+        settle(0.6)
+        app.terminate()
+    }
+
+    func testCaptureModelPicker() {
+        let app = launch("s_receipts")
+        settle(1)
+        app.any("chat-model").tap()
+        settle(1)
+        save("model-picker")
+        app.any("model-tab-codex").tap()
+        settle(0.6)
+        save("model-picker-codex")
+        app.any("model-tab-acp:opencode").tap()
+        settle(0.6)
+        save("model-picker-opencode")
+        app.terminate()
+
+        let fresh = launch()
+        fresh.any("new-session").tap()
+        settle(1)
+        fresh.any("new-model").tap()
+        settle(1)
+        save("new-model-picker")
+        fresh.terminate()
+    }
+
     private func launch(_ session: String? = nil) -> XCUIApplication {
         let app = XCUIApplication()
         app.launchArguments = ["-endpoint", link] + (session.map { ["-session", $0] } ?? [])

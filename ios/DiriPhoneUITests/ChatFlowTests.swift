@@ -418,6 +418,20 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["session-row-s_search"].firstMatch.exists)
     }
 
+    func testSessionsScreenHasBottomControlsAndSettled() throws {
+        let app = try launch()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.buttons["settings"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["sidebar-search"].firstMatch.exists)
+        XCTAssertTrue(app.buttons["new-session"].firstMatch.exists)
+        let more = app.buttons["sessions-more"].firstMatch
+        XCTAssertTrue(more.exists)
+        more.tap()
+        XCTAssertTrue(app.staticTexts["Settled"].waitForExistence(timeout: 5))
+        more.tap()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 5))
+    }
+
     func testStartingAChat() throws {
         let app = try launch()
         app.descendants(matching: .any)["new-session"].firstMatch.tap()
@@ -461,6 +475,127 @@ final class ChatFlowTests: XCTestCase {
         // The Mac's list follows, so it stays after the chat reloads.
         sleep(2)
         XCTAssertTrue(button.label.contains("Sonnet 5.5"))
+    }
+
+    func testPickingFromEveryProviderTab() throws {
+        let app = try launch(["-session", "s_receipts"])
+        let button = app.buttons["chat-model"].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 10))
+        button.tap()
+        let claude = app.buttons["model-tab-claude"].firstMatch
+        let codex = app.buttons["model-tab-codex"].firstMatch
+        let gemini = app.buttons["model-tab-gemini"].firstMatch
+        let openCode = app.buttons["model-tab-acp:opencode"].firstMatch
+        XCTAssertTrue(claude.waitForExistence(timeout: 5))
+        XCTAssertTrue(codex.exists, "every configured provider gets a tab")
+        XCTAssertTrue(gemini.exists)
+        XCTAssertTrue(openCode.exists, "each ACP agent gets its own tab")
+        let claudeDefault = app.buttons["model-row-claude:default"].firstMatch
+        XCTAssertTrue(claudeDefault.waitForExistence(timeout: 3), "Claude has a default row")
+        XCTAssertTrue(claudeDefault.label.contains("Not selected"))
+        XCTAssertTrue(claudeDefault.label.contains("CLI default"))
+        keep(app)
+        gemini.tap()
+        let antigravityDefault = app.buttons["model-row-antigravity:default"].firstMatch
+        XCTAssertTrue(antigravityDefault.waitForExistence(timeout: 3), "Antigravity has a default row")
+        XCTAssertTrue(antigravityDefault.label.contains("Not selected"))
+        XCTAssertTrue(antigravityDefault.label.contains("CLI default"))
+        openCode.tap()
+        XCTAssertTrue(app.buttons["Beam Contributor"].waitForExistence(timeout: 3), "an ACP agent's own models are listed")
+        let acpDefault = app.buttons["model-row-acp:opencode"].firstMatch
+        XCTAssertTrue(acpDefault.exists)
+        XCTAssertTrue(acpDefault.label.contains("Not selected"))
+        XCTAssertTrue(acpDefault.label.contains("Agent default"))
+        codex.tap()
+        let gpt = app.buttons["GPT-5.6"].firstMatch
+        XCTAssertTrue(gpt.waitForExistence(timeout: 3))
+        gpt.tap()
+        let picked = NSPredicate(format: "label CONTAINS 'GPT-5.6'")
+        expectation(for: picked, evaluatedWith: button)
+        waitForExpectations(timeout: 5)
+        sleep(1)
+        XCTAssertTrue(button.label.contains("GPT-5.6"))
+    }
+
+    func testSettingsControlsProvidersAndModels() throws {
+        try mac("reset")
+        defer { try? mac("reset") }
+        let app = try launch()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        app.buttons["settings"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["settings-title"].waitForExistence(timeout: 5))
+        let device = app.buttons["settings-device"].firstMatch
+        XCTAssertTrue(device.exists, "the connected device is shown")
+        XCTAssertTrue(device.label.contains("Studio"))
+        app.buttons["settings-providers"].firstMatch.tap()
+        let claude = app.staticTexts["provider-row-claude"].firstMatch
+        XCTAssertTrue(claude.waitForExistence(timeout: 8))
+        XCTAssertFalse(app.staticTexts["provider-row-codex"].firstMatch.exists, "inactive providers are not listed")
+        XCTAssertFalse(app.staticTexts["provider-row-acp:cursor"].firstMatch.exists)
+        let claudeSwitch = app.switches["provider-switch-claude"].firstMatch
+        XCTAssertTrue(claudeSwitch.exists, "each provider has an enable switch")
+        claudeSwitch.tap()
+        expectation(for: NSPredicate(format: "value == '0'"), evaluatedWith: claudeSwitch)
+        waitForExpectations(timeout: 5)
+        XCTAssertTrue(app.staticTexts["Providers"].exists, "the switch does not open the provider")
+        claudeSwitch.tap()
+        expectation(for: NSPredicate(format: "value == '1'"), evaluatedWith: claudeSwitch)
+        waitForExpectations(timeout: 5)
+        claude.tap()
+        let sonnet = app.switches["provider-model-switch-claude-sonnet-5-5"].firstMatch
+        XCTAssertTrue(sonnet.waitForExistence(timeout: 5))
+        XCTAssertEqual(sonnet.value as? String, "1")
+        sonnet.tap()
+        let off = NSPredicate(format: "value == '0'")
+        expectation(for: off, evaluatedWith: app.switches["provider-model-switch-claude-sonnet-5-5"].firstMatch)
+        waitForExpectations(timeout: 5)
+        app.buttons["settings-back"].firstMatch.tap()
+        XCTAssertTrue(claude.waitForExistence(timeout: 5))
+        app.buttons["settings-back"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["settings-title"].waitForExistence(timeout: 5))
+        app.buttons["settings-back"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 5))
+        let row = app.descendants(matching: .any)["session-row-s_receipts"].firstMatch
+        XCTAssertTrue(row.waitForExistence(timeout: 5))
+        row.tap()
+        let model = app.buttons["chat-model"].firstMatch
+        XCTAssertTrue(model.waitForExistence(timeout: 10))
+        model.tap()
+        let claudeTab = app.buttons["model-tab-claude"].firstMatch
+        XCTAssertTrue(claudeTab.waitForExistence(timeout: 5))
+        claudeTab.tap()
+        XCTAssertTrue(app.buttons["model-row-claude-opus-5-5"].firstMatch.waitForExistence(timeout: 3))
+        XCTAssertFalse(app.buttons["model-row-claude-sonnet-5-5"].firstMatch.exists, "a disabled model is hidden from the picker")
+    }
+
+    func testGroupByProjectAndArchivedSessions() throws {
+        try mac("reset")
+        let app = try launch()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        app.buttons["settings"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["settings-title"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        let group = app.switches["settings-group-by-project"].firstMatch
+        XCTAssertTrue(group.waitForExistence(timeout: 5))
+        group.tap()
+        let on = NSPredicate(format: "value == '1'")
+        expectation(for: on, evaluatedWith: group)
+        waitForExpectations(timeout: 5)
+        app.buttons["settings-back"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 5))
+        XCTAssertTrue(app.descendants(matching: .any)["project-p_store"].firstMatch.waitForExistence(timeout: 5), "projects head their sessions")
+
+        app.buttons["settings"].firstMatch.tap()
+        XCTAssertTrue(app.staticTexts["settings-title"].waitForExistence(timeout: 5))
+        app.swipeUp()
+        app.switches["settings-group-by-project"].firstMatch.tap()
+        let off = NSPredicate(format: "value == '0'")
+        expectation(for: off, evaluatedWith: app.switches["settings-group-by-project"].firstMatch)
+        waitForExpectations(timeout: 5)
+        let archived = app.buttons["settings-archived"].firstMatch
+        if !archived.isHittable { app.swipeUp() }
+        archived.tap()
+        XCTAssertTrue(app.staticTexts["Settled"].waitForExistence(timeout: 5))
     }
 
     func testQuestionIsAnswered() throws {

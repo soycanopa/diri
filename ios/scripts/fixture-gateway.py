@@ -404,6 +404,8 @@ class Fixture:
         self.rules = {}  # path -> list of ("fail", status) / ("slow", seconds), used up in order
         self.served = {}  # path -> requests answered with 200
         self.streams = 0  # bumped to end every open event stream
+        self.provider_off = set()
+        self.model_off = set()
         self.state = build_state(Fixture.settled, laptop)
 
     def rule(self, path):
@@ -639,6 +641,7 @@ class Handler(BaseHTTPRequestHandler):
             if parts[1] == "reset":
                 with f.lock:
                     f.rules, f.served = {}, {}
+                    f.provider_off, f.model_off = set(), set()
                     f.state = build_state(Fixture.settled, f.laptop)
                     PREVIEW_LOADS["orders"] = 0
                 f.publish("updated", {})
@@ -712,7 +715,7 @@ class Handler(BaseHTTPRequestHandler):
         missing = ({"error": "no such endpoint"}, 404)
         match (method, parts):
             case ("GET", ["api", "health"]):
-                return {"ok": True, "host": "Laptop" if f.laptop else "Studio", "daemon": "connected",
+                return {"ok": True, "host": "Laptop" if f.laptop else "Studio", "machine": "Laptop" if f.laptop else "Studio", "daemon": "connected",
                         **({"app": "odin", "features": [x for x in FEATURES if x != "notes" or f.state["takesNotes"]]} if new else {})}
             case ("GET", ["api", "sessions"]):
                 return {"host": "Laptop" if f.laptop else "Studio", "projects": f.state["projects"],
@@ -739,16 +742,73 @@ class Handler(BaseHTTPRequestHandler):
                 return {"readAloud": bool(body.get("readAloud"))}
             case ("POST", ["api", "sidebar", "move"]):
                 return {"ok": True}
+            case ("GET", ["api", "providers"]):
+                def pm(id_, label):
+                    return {"id": id_, "label": label, "enabled": id_ not in f.model_off}
+                def provider(pid, name, detail, installed, models):
+                    return {"id": pid, "name": name, "detail": detail, "installed": installed,
+                            "enabled": installed and pid not in f.provider_off,
+                            "models": [pm(i, l) for i, l in models]}
+                return {"providers": [
+                    provider("antigravity", "Antigravity", "soycanopa@gmail.com", True,
+                             [("gemini-3.5-pro", "Gemini 3.5 Pro")]),
+                    provider("claude", "Claude Code", "soycanopa@gmail.com", True,
+                             [("claude-opus-5-5", "Opus 5.5"), ("claude-sonnet-5-5", "Sonnet 5.5")]),
+                    provider("acp:opencode", "OpenCode Go", "soycanopa@gmail.com", True,
+                             [("acp:opencode/opencode-go/beam-contributor", "Beam Contributor"),
+                              ("acp:opencode/opencode-go/deepseek-v4.1-flash", "DeepSeek V4.1 Flash")]),
+                    provider("acp:grok-build", "Grok", "soycanopa@gmail.com", True, []),
+                    provider("acp:muse", "Muse Code", "soycanopa@gmail.com", True, []),
+                    provider("acp:minimax", "MiniMax Code", "soycanopa@gmail.com", True, []),
+                ]}
+            case ("POST", ["api", "provider"]):
+                pid = body.get("id", "")
+                if body.get("enabled", True):
+                    f.provider_off.discard(pid)
+                else:
+                    f.provider_off.add(pid)
+                return {"ok": True}
+            case ("POST", ["api", "provider", "model"]):
+                mid = body.get("id", "")
+                if body.get("enabled", True):
+                    f.model_off.discard(mid)
+                else:
+                    f.model_off.add(mid)
+                return {"ok": True}
             case ("GET", ["api", "models"]) if new:
-                return {"default": "claude-opus-5-5", "models": [
+                all_models = [
+                    {"id": "claude:default", "label": "Default", "provider": "claude", "available": True,
+                     "efforts": ["low", "medium", "high", "max"], "isDefault": True,
+                     "defaultTitle": "Not selected", "defaultTag": "CLI default"},
                     {"id": "claude-opus-5-5", "label": "Opus 5.5", "provider": "claude", "available": True,
                      "efforts": ["low", "medium", "high", "max"], "defaultEffort": "medium"},
                     {"id": "claude-sonnet-5-5", "label": "Sonnet 5.5", "provider": "claude", "available": True,
                      "efforts": ["low", "medium", "high"], "defaultEffort": "medium"},
+                    {"id": "codex:default", "label": "Default", "provider": "codex", "available": True,
+                     "efforts": ["low", "medium", "high", "xhigh"], "isDefault": True,
+                     "defaultTitle": "Not selected", "defaultTag": "CLI default"},
                     {"id": "gpt-5.6", "label": "GPT-5.6", "provider": "codex", "available": True,
                      "efforts": ["low", "medium", "high", "xhigh"], "defaultEffort": "medium"},
+                    {"id": "antigravity:default", "label": "Default", "provider": "gemini", "available": True,
+                     "efforts": ["low", "medium", "high"], "isDefault": True,
+                     "defaultTitle": "Not selected", "defaultTag": "CLI default"},
                     {"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro", "provider": "gemini", "available": True,
-                     "efforts": ["low", "medium", "high"], "defaultEffort": "medium"}]}
+                     "efforts": ["low", "medium", "high"], "defaultEffort": "medium"},
+                    {"id": "acp:opencode", "label": "OpenCode Go", "provider": "acp", "available": True,
+                     "efforts": [], "isDefault": True, "defaultTitle": "Not selected", "defaultTag": "Agent default"},
+                    {"id": "acp:opencode/opencode-go/beam-contributor", "label": "Beam Contributor",
+                     "provider": "acp", "available": True, "efforts": [], "source": "opencode-go"},
+                    {"id": "acp:opencode/opencode-go/deepseek-v4.1-flash", "label": "DeepSeek V4.1 Flash",
+                     "provider": "acp", "available": True, "efforts": ["low", "high", "max"],
+                     "source": "opencode-go"}]
+                def provider_id(m):
+                    p = m["provider"]
+                    if p == "gemini": return "antigravity"
+                    if p == "acp": return m["id"].split("/")[0]
+                    return p
+                models = [m for m in all_models
+                          if provider_id(m) not in f.provider_off and m["id"] not in f.model_off]
+                return {"default": "claude-opus-5-5", "models": models}
             case ("GET", ["api", "project", "icon"]) if new:
                 if query.get("id") != "p_store":
                     return {"error": "the project has no icon"}, 404
