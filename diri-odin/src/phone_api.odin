@@ -46,6 +46,8 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "voice":       if get || post {voice(r, res); return}
 		case "events":      if get {events(c, r, res); return}
 		case "models":      if get {phone_models(r, res); return}
+		case "providers":   if get {phone_providers(res); return}
+		case "provider":    if post {phone_provider_set(r, res); return}
 		case "projects":    if get {phone_projects(res); return}
 		case "upload":      if post {phone_upload(r, res); return}
 		case "history":     if get {phone_history(r, res); return}
@@ -53,6 +55,10 @@ phone_route :: proc(c: ^Phone_Conn, r: ^Phone_Request, res: ^Phone_Response) {
 		case "usage":       if get {phone_usage(res); return}
 		}
 		not_found(r, res)
+		return
+	}
+	if len(s) == 3 && s[1] == "provider" && s[2] == "model" && post {
+		phone_provider_model_set(r, res)
 		return
 	}
 	if len(s) == 3 && s[1] == "history" && s[2] == "open" && post {
