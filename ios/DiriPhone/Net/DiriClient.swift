@@ -168,21 +168,23 @@ actor DiriClient {
     /// Enrollment must fail promptly with actionable setup guidance. Normal
     /// session traffic can wait across network changes; a first-time pairing
     /// must not inherit URLSession's multi-day resource timeout.
-    static func pairingConfiguration() -> URLSessionConfiguration {
+    static func pairingConfiguration(tailcat: Bool = false) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 15
-        configuration.timeoutIntervalForResource = 20
+        configuration.timeoutIntervalForRequest = tailcat ? 20 : 15
+        configuration.timeoutIntervalForResource = tailcat ? 25 : 20
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return configuration
     }
 
     /// Health probes decide failover, so a silent host must cost seconds, not
-    /// the minutes `waitsForConnectivity` would spend on it.
-    static func probeConfiguration() -> URLSessionConfiguration {
+    /// the minutes `waitsForConnectivity` would spend on it. A Tailcat tunnel
+    /// may need its first handshake before the Mac can answer, which takes
+    /// longer than a direct tailnet request.
+    static func probeConfiguration(tailcat: Bool = false) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 3
-        configuration.timeoutIntervalForResource = 4
+        configuration.timeoutIntervalForRequest = tailcat ? 13 : 3
+        configuration.timeoutIntervalForResource = tailcat ? 15 : 4
         configuration.waitsForConnectivity = false
         configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
         return configuration
@@ -372,6 +374,8 @@ actor DiriClient {
     struct Health: Decodable {
         var ok: Bool
         var host: String
+        /// The Mac's own computer name ("M4xMacMini"), when the gateway reports it.
+        var machine: String?
         var daemon: String
         /// What this Mac can do beyond the first API. Absent on Diri 1.0.
         var features: [String]?

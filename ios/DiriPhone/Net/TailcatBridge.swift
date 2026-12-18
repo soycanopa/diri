@@ -39,6 +39,7 @@ final class TailcatBridge: @unchecked Sendable {
         }
         stopped = true
         lock.unlock()
+        _ = Darwin.shutdown(listenFD, SHUT_RDWR)
         Darwin.close(listenFD)
         queue.async { [weak self] in
             guard let self else { return }
@@ -166,7 +167,7 @@ private final class BridgeConnection: @unchecked Sendable {
             Task { [weak self] in
                 guard let self else { return }
                 do {
-                    let remote = try await self.client.connect(port: self.remotePort, timeout: .seconds(15))
+                    let remote = try await self.client.connect(port: self.remotePort, timeout: .seconds(12))
                     self.queue.async { self.begin(with: remote) }
                 } catch {
                     self.close()
@@ -325,5 +326,14 @@ final class TailcatBridgeManager {
             bridge.stop()
             bridges.removeValue(forKey: key)
         }
+    }
+
+    /// Drops every loopback bridge and its Tailcat client so a fresh dial is
+    /// made on the next request. The caller must rebuild the DiriClients that
+    /// pointed at the old loopback ports.
+    func resetAll() {
+        let old = bridges
+        bridges = [:]
+        for (_, bridge) in old { bridge.stop() }
     }
 }

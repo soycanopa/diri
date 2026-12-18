@@ -197,15 +197,17 @@ enum GatewayProbe {
     static func probeAll(
         _ gateways: [Gateway],
         timeout: Duration,
+        timeoutFor: (@Sendable (Gateway) -> Duration)? = nil,
         probe: @escaping @Sendable (Gateway) async -> Outcome
     ) async -> [String: Outcome] {
         await withTaskGroup(of: (String, Outcome).self) { group in
             for gateway in gateways {
                 group.addTask {
+                    let limit = timeoutFor?(gateway) ?? timeout
                     let outcome = await withTaskGroup(of: Outcome?.self) { race in
                         race.addTask { await probe(gateway) }
                         race.addTask {
-                            try? await Task.sleep(for: timeout)
+                            try? await Task.sleep(for: limit)
                             return Task.isCancelled ? nil : .unreachable("No answer in time")
                         }
                         var first: Outcome?

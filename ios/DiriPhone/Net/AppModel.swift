@@ -26,6 +26,9 @@ final class AppModel {
     private(set) var projects: [String: Project] = [:]
     /// The live gateway's host label.
     private(set) var host: String = ""
+    /// The live Mac's computer name, for the model picker's subtitle.
+    private(set) var machine: String = ""
+    private var machineNames: [String: String] = [:]
 
     /// The Mac's project order, for the sidebar.
     private(set) var projectOrder: [String] = []
@@ -65,6 +68,11 @@ final class AppModel {
     private var eventTasks: [String: Task<Void, Never>] = [:]
     private var pollTask: Task<Void, Never>?
     private let tailcat = TailcatBridgeManager()
+    /// A Tailcat tunnel can become stale after a network move or after the app
+    /// was suspended. Rotate the bridge/client before the next probe instead
+    /// of making the person quit and reopen the app.
+    private var tailcatNeedsReset = false
+    private var tailcatResetPending = false
     private var refreshing: Set<String> = []
     /// Something changed while a fetch was under way: its answer may be older.
     private var stale: Set<String> = []
@@ -144,6 +152,7 @@ final class AppModel {
         pathMonitor.pathUpdateHandler = { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.active else { return }
+                self.tailcatResetPending = true
                 await self.reprobe()
             }
         }
@@ -195,7 +204,7 @@ final class AppModel {
         let payload: DiriClient.SessionsResponse
         do {
             payload = try await DiriClient(
-                endpoint: candidate, configuration: DiriClient.pairingConfiguration(), resolvedBaseURL: resolved
+                endpoint: candidate, configuration: DiriClient.pairingConfiguration(tailcat: candidate.isTailcat), resolvedBaseURL: resolved
             ).sessions()
         } catch {
             tailcat.prune(keeping: Set(gateways.map(\.endpoint.identityKey)))
@@ -261,8 +270,10 @@ final class AppModel {
             nextClients[gateway.id] = DiriClient(
                 endpoint: gateway.endpoint, configuration: transport.map(Self.copy), resolvedBaseURL: resolved
             )
+            let probeConfiguration = transport.map(Self.copy)
+                ?? DiriClient.probeConfiguration(tailcat: gateway.endpoint.isTailcat)
             nextProbes[gateway.id] = DiriClient(
-                endpoint: gateway.endpoint, configuration: transport.map(Self.copy) ?? DiriClient.probeConfiguration(),
+                endpoint: gateway.endpoint, configuration: probeConfiguration,
                 resolvedBaseURL: resolved
             )
         }
@@ -288,11 +299,39 @@ final class AppModel {
         if active {
             features = [:] // the Mac may have been updated meanwhile
             failures = 0
+            tailcatResetPending = true
             Task { await reprobe() }
         } else {
             notes.flushAll()
             stopWatching()
         }
+    }
+
+    /// Replaces every Tailcat loopback bridge and client. The Mac keeps its
+    /// address; only the phone's tunnel and local sockets are fresh.
+    private func rotateTailcatClients() {
+        let tailcatGateways = gateways.filter { $0.endpoint.isTailcat }
+        guard !tailcatGateways.isEmpty else { return }
+        tailcat.resetAll()
+        var nextClients = clients, nextProbes = probeClients
+        for gateway in tailcatGateways {
+            let resolved = (try? tailcat.bridge(for: gateway.endpoint).localBaseURL)
+                ?? URL(string: "http://127.0.0.1:1")
+            nextClients[gateway.id] = DiriClient(
+                endpoint: gateway.endpoint, configuration: transport.map(Self.copy), resolvedBaseURL: resolved
+            )
+            let probeConfiguration = transport.map(Self.copy)
+                ?? DiriClient.probeConfiguration(tailcat: true)
+            nextProbes[gateway.id] = DiriClient(
+                endpoint: gateway.endpoint, configuration: probeConfiguration, resolvedBaseURL: resolved
+            )
+            clientEndpoints[gateway.id] = gateway.endpoint
+            eventTasks.removeValue(forKey: gateway.id)?.cancel()
+            following.remove(gateway.id)
+            awaitingList.remove(gateway.id)
+        }
+        clients = nextClients
+        probeClients = nextProbes
     }
 
     private func stopWatching() {
@@ -331,14 +370,26 @@ final class AppModel {
         defer { probing = false }
         repeat {
             probeQueued = false
+            if tailcatResetPending || tailcatNeedsReset {
+                tailcatResetPending = false
+                tailcatNeedsReset = false
+                rotateTailcatClients()
+            }
             let list = gateways
             let probes = probeClients
-            let results = await GatewayProbe.probeAll(list, timeout: probeTimeout) { [weak self] gateway in
+            let baseTimeout = probeTimeout
+            let results = await GatewayProbe.probeAll(
+                list, timeout: baseTimeout,
+                timeoutFor: { $0.endpoint.isTailcat ? max(baseTimeout, .seconds(14)) : baseTimeout }
+            ) { [weak self] gateway in
                 guard let client = probes[gateway.id] else { return .unreachable("Not configured") }
                 do {
                     let health = try await client.health()
                     let found = Set(health.features ?? [])
-                    await MainActor.run { self?.features[gateway.id] = found }
+                    await MainActor.run {
+                        self?.features[gateway.id] = found
+                        self?.machineNames[gateway.id] = health.machine ?? ""
+                    }
                     return .reachable(host: health.host)
                 } catch DiriClient.Failure.unauthorized {
                     return .unauthorized
@@ -357,6 +408,9 @@ final class AppModel {
 
     private func apply(_ results: [String: GatewayProbe.Outcome]) {
         outcomes = results
+        if gateways.contains(where: { $0.endpoint.isTailcat && results[$0.id]?.isReachable != true }) {
+            tailcatNeedsReset = true
+        }
         // A migrated or pasted gateway is named after its address until it
         // introduces itself.
         var renamed = gateways
