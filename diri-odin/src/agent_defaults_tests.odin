@@ -519,7 +519,7 @@ test_agent_defaults_acp_model_and_effort :: proc(t: ^testing.T) {
 	testing.expect_value(t, model_default_row_title(agent), "Def Model")
 	testing.expect_value(t, model_default_row_tag(agent), "Agent default")
 	testing.expect_value(t, model_default_row_title("claude:default"), "Not selected")
-	testing.expect_value(t, model_default_row_tag("claude:default"), "")
+	testing.expect_value(t, model_default_row_tag("claude:default"), "CLI default")
 
 	// Bare "acp:<agent>" (the Default row) resolves through Settings default model.
 	unset := Model_Spec{id = agent, provider = .Acp}

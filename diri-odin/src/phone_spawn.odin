@@ -103,36 +103,100 @@ Text :: struct {
 	sb: strings.Builder, // heap
 }
 
+@(private = "file")
+write_phone_model :: proc(
+	sb: ^strings.Builder, spec: Model_Spec, avail: bool, source, default_title, default_tag: string,
+	is_default: bool, first: ^bool,
+) {
+	if !first^ do strings.write_byte(sb, ',')
+	first^ = false
+	strings.write_string(sb, `{"id":`)
+	phone_json_str(sb, spec.id)
+	strings.write_string(sb, `,"label":`)
+	phone_json_str(sb, spec.label)
+	names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Antigravity = "gemini", .Acp = "acp"}
+	fmt.sbprintf(sb, `,"provider":"%s","available":%v,"efforts":[`, names[spec.provider], avail)
+	lv: [16]Effort_Level
+	n := effort_options(spec, &lv)
+	for e, j in lv[:n] {
+		if j > 0 do strings.write_byte(sb, ',')
+		phone_json_str(sb, effort_wire(e))
+	}
+	strings.write_byte(sb, ']')
+	if len(source) > 0 {
+		strings.write_string(sb, `,"source":`)
+		phone_json_str(sb, source)
+	}
+	if is_default {
+		strings.write_string(sb, `,"isDefault":true`)
+		if len(default_title) > 0 {
+			strings.write_string(sb, `,"defaultTitle":`)
+			phone_json_str(sb, default_title)
+		}
+		if len(default_tag) > 0 {
+			strings.write_string(sb, `,"defaultTag":`)
+			phone_json_str(sb, default_tag)
+		}
+	}
+	if spec.default_effort != .Default {
+		strings.write_string(sb, `,"defaultEffort":`)
+		phone_json_str(sb, effort_wire(spec.default_effort))
+	}
+	if cur := phone_effort(spec); cur != .Default {
+		strings.write_string(sb, `,"effort":`)
+		phone_json_str(sb, effort_wire(cur))
+	}
+	strings.write_byte(sb, '}')
+}
+
 phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 	q: Text
 	q.sb = strings.builder_make()
 	defer strings.builder_destroy(&q.sb)
 	reached := phone_on_main(&q, proc(d: ^Daemon, q: ^Text) {
+		agent_defaults_reload()
 		strings.write_string(&q.sb, `{"models":[`)
-		for &m, i in model_catalog_slice() {
-			if i > 0 do strings.write_byte(&q.sb, ',')
-			strings.write_string(&q.sb, `{"id":`)
-			phone_json_str(&q.sb, m.id)
-			strings.write_string(&q.sb, `,"label":`)
-			phone_json_str(&q.sb, m.label)
-			names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Antigravity = "gemini", .Acp = "acp"}
-			fmt.sbprintf(&q.sb, `,"provider":"%s","available":%v,"efforts":[`, names[m.provider], model_provider_status(m.provider) != .Unavailable)
-			lv: [16]Effort_Level
-			n := effort_options(m, &lv)
-			for e, j in lv[:n] {
-				if j > 0 do strings.write_byte(&q.sb, ',')
-				phone_json_str(&q.sb, effort_wire(e))
+		first := true
+		// Built-in providers: the Default row first (what Settings › Agents picks, or
+		// "Not selected"), then the provider's enabled models.
+		for p in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
+			if !agent_defaults_enabled(p) do continue
+			has := false
+			for &m in model_catalog_slice() do if m.provider == p && model_provider_status(p) != .Unavailable do has = true
+			if !has do continue
+			def_id := model_cli_default_id(p)
+			def_spec := model_cli_default_spec(p)
+			label := def_spec.label
+			if s, configured := model_default_configured_spec(def_id); configured && len(s.label) > 0 do label = s.label
+			def_spec.label, def_spec.short = label, label
+			write_phone_model(&q.sb, def_spec, true, "", model_default_row_title(def_id), model_default_row_tag(def_id), true, &first)
+			for &m in model_catalog_slice() {
+				if m.provider != p do continue
+				if !agent_defaults_model_enabled(m.id) do continue
+				avail := model_provider_status(m.provider) != .Unavailable
+				write_phone_model(&q.sb, m, avail, "", "", "", false, &first)
 			}
-			strings.write_byte(&q.sb, ']')
-			if m.default_effort != .Default {
-				strings.write_string(&q.sb, `,"defaultEffort":`)
-				phone_json_str(&q.sb, effort_wire(m.default_effort))
+		}
+		// ACP agents: the agent's Default row, then its own enabled models the way
+		// the Mac's picker offers them inside the agent's tab.
+		for &m in model_catalog_slice() {
+			if m.provider != .Acp do continue
+			if !agent_defaults_acp_enabled(m.id) do continue
+			avail := model_provider_status(m.provider) != .Unavailable
+			def_title, def_tag := "", ""
+			if avail {
+				def_title = model_default_row_title(m.id)
+				def_tag = model_default_row_tag(m.id)
 			}
-			if cur := phone_effort(m); cur != .Default {
-				strings.write_string(&q.sb, `,"effort":`)
-				phone_json_str(&q.sb, effort_wire(cur))
+			write_phone_model(&q.sb, m, avail, "", def_title, def_tag, avail, &first)
+			if avail do for s in acp_models_for(m.id) {
+				id := fmt.tprintf("%s/%s", m.id, s.id)
+				if !agent_defaults_model_enabled(id) do continue
+				name, from := acp_model_name(s)
+				if len(name) == 0 do name = s.id
+				sub := Model_Spec{id = id, label = name, short = name, provider = .Acp, efforts = s.efforts}
+				write_phone_model(&q.sb, sub, true, from, "", "", false, &first)
 			}
-			strings.write_byte(&q.sb, '}')
 		}
 		strings.write_string(&q.sb, `],"default":`)
 		phone_json_str(&q.sb, len(d.state.prefs.default_model) > 0 ? d.state.prefs.default_model : DEFAULT_MODEL_ID)

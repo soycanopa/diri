@@ -899,6 +899,12 @@ phone_chat_do :: proc(d: ^Daemon, q: ^Phone_Chat_Do) {
 		target := len(q.text) > 0 ? q.text : th.model_id
 		ok := len(target) > 0 && target == th.model_id
 		for &m in model_catalog_slice() do if m.id == target && model_provider_status(m.provider) != .Unavailable do ok = true
+		if !ok && strings.has_prefix(target, ACP_MODEL_PREFIX) && model_provider_status(.Acp) != .Unavailable {
+			if _, known := acp_manifest_for_model(target); known do ok = true
+		}
+		if !ok {
+			if _, is_def := model_cli_default_provider(target); is_def do ok = true
+		}
 		if !ok do return
 		if len(q.text) > 0 && q.text != th.model_id {
 			sb := op_open("set_thread_model", q.tid)

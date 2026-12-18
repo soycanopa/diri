@@ -208,10 +208,9 @@ model_default_row_title :: proc(id: string) -> string {
 	return "Not selected"
 }
 
-// Small caption on that row while a default model is configured ("Agent default" /
-// "CLI default"); empty when none is configured.
+// Small caption naming the top Default row: "Agent default" for an ACP agent,
+// "CLI default" for a built-in provider, whether or not a default is selected.
 model_default_row_tag :: proc(id: string) -> string {
-	if _, ok := model_default_configured_spec(id); !ok do return ""
 	base, sub := acp_model_split(id)
 	if len(base) > len(ACP_MODEL_PREFIX) && strings.has_prefix(base, ACP_MODEL_PREFIX) && len(sub) == 0 do return "Agent default"
 	return "CLI default"
