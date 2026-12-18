@@ -30,6 +30,21 @@ Phone_Device :: struct {
 	paired_at: i64,
 }
 
+PHONE_CONNECTED_TTL_MS :: 20_000
+PHONE_CONNECTED_MAX :: 16
+
+Phone_Connected_Device :: struct {
+	id:      string,
+	name:    string,
+	os:      string,
+	last_ms: i64,
+}
+
+@(private = "file")
+g_phone_connected: [dynamic]Phone_Connected_Device
+@(private = "file")
+g_phone_connected_mu: sync.Mutex
+
 g_phone_dir_override: string // tests: the folder instead of 1.0's
 
 phone_auth_dir :: proc() -> string {
@@ -537,6 +552,78 @@ phone_identify :: proc(ip: u32, cancel: ^bool) -> (dev: Phone_Device, why: Phone
 	return
 }
 
+@(private = "file")
+phone_connected_prune_locked :: proc(now_ms: i64) {
+	for i := len(g_phone_connected) - 1; i >= 0; i -= 1 {
+		d := &g_phone_connected[i]
+		if now_ms - d.last_ms <= PHONE_CONNECTED_TTL_MS && len(g_phone_connected) <= PHONE_CONNECTED_MAX do continue
+		delete(d.id); delete(d.name); delete(d.os)
+		unordered_remove(&g_phone_connected, i)
+	}
+}
+
+// A token-mode phone identifies itself with small headers on every request. Keep only the
+// public device name/OS in memory for the Settings connect screen; nothing is persisted here.
+phone_connected_note :: proc(r: ^Phone_Request) {
+	id := strings.trim_space(phone_header(r, "x-diri-device-id"))
+	if len(id) == 0 || len(id) > 128 do return
+	for i in 0 ..< len(id) do if id[i] <= ' ' || id[i] > '~' do return
+	name := strings.trim_space(phone_header(r, "x-diri-device-name"))
+	if len(name) == 0 do name = "iPhone"
+	if len(name) > 80 do name = name[:80]
+	os_name := strings.trim_space(phone_header(r, "x-diri-device-os"))
+	if len(os_name) == 0 do os_name = "iOS"
+	if len(os_name) > 24 do os_name = os_name[:24]
+	now := dterm_now_ms()
+	changed := false
+	sync.mutex_lock(&g_phone_connected_mu)
+	phone_connected_prune_locked(now)
+	found := false
+	for &d in g_phone_connected {
+		if d.id != id do continue
+		found = true
+		d.last_ms = now
+		if d.name != name do replace_str(&d.name, name); changed = true
+		if d.os != os_name do replace_str(&d.os, os_name); changed = true
+		break
+	}
+	if !found {
+		append(&g_phone_connected, Phone_Connected_Device{
+			id = strings.clone(id), name = strings.clone(name), os = strings.clone(os_name), last_ms = now,
+		})
+		changed = true
+	}
+	sync.mutex_unlock(&g_phone_connected_mu)
+	if changed do sync.atomic_store(&g_phone.paired, true)
+}
+
+phone_connected_write_json :: proc(sb: ^strings.Builder, now_ms: i64) {
+	sync.mutex_lock(&g_phone_connected_mu)
+	phone_connected_prune_locked(now_ms)
+	strings.write_byte(sb, '[')
+	for d, i in g_phone_connected {
+		if i > 0 do strings.write_byte(sb, ',')
+		strings.write_string(sb, `{"id":`)
+		json_write_str(sb, d.id)
+		strings.write_string(sb, `,"name":`)
+		json_write_str(sb, d.name)
+		strings.write_string(sb, `,"os":`)
+		json_write_str(sb, d.os)
+		strings.write_byte(sb, '}')
+	}
+	strings.write_byte(sb, ']')
+	sync.mutex_unlock(&g_phone_connected_mu)
+}
+
+phone_connected_clear :: proc() {
+	sync.mutex_lock(&g_phone_connected_mu)
+	for &d in g_phone_connected {
+		delete(d.id); delete(d.name); delete(d.os)
+	}
+	clear(&g_phone_connected)
+	sync.mutex_unlock(&g_phone_connected_mu)
+}
+
 Phone_Admission :: struct {
 	ok:        bool,
 	status:    int,
@@ -549,6 +636,7 @@ phone_admit :: proc(r: ^Phone_Request, ip: u32, tailnet: bool, cancel: ^bool) ->
 		tok, ok := phone_token_load()
 		got := phone_presented_token(r)
 		if !ok || !phone_secret_equal(got, tok) || !phone_origin_ok(r) do return {status = 401, msg = "unauthorized"}
+		phone_connected_note(r)
 		return {ok = true}
 	}
 	why := Phone_Refusal.None

@@ -300,6 +300,7 @@ phone_stop :: proc() {
 	phone_folders_reset()
 	phone_awake_end()
 	phone_peers_forget()
+	phone_connected_clear()
 	sync.atomic_store(&s.started, false)
 	phone_dterm_settle()
 	for f in ([4]i32{s.wake_r, s.wake_w, s.main_r, s.main_w}) do diri_fd_close(f)

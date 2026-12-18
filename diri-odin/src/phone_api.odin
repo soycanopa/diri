@@ -226,8 +226,15 @@ phone_unavailable :: proc(res: ^Phone_Response) {
 
 @(private = "file")
 health :: proc(res: ^Phone_Response) {
+	buf: [128]u8
+	n := int(diri_os_device_name(raw_data(buf[:]), i32(len(buf))))
+	if n < 0 do n = 0
+	if n > len(buf) do n = len(buf)
+	machine := string(buf[:n])
 	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, `{"ok":true,"host":"Your Mac","daemon":"connected","socket":"`)
+	strings.write_string(&sb, `{"ok":true,"host":"Your Mac","machine":`)
+	phone_json_str(&sb, machine)
+	strings.write_string(&sb, `,"daemon":"connected","socket":"`)
 	strings.write_string(&sb, `","app":"odin","features":` + PHONE_FEATURES + `}`)
 	phone_ok(res, strings.to_string(sb))
 }

@@ -138,7 +138,9 @@ settings_page_key :: proc(app: ^App_State, ev: Event) -> bool {
 		return sandbox_settings_key(app, ev) || (esc && sandbox_settings_escape(app))
 	case .Providers:
 		return providers_settings_key(app, ev)
-	case .Appearance, .Usage, .About, .Accounts, .Phone, .Computer_Use, .Keyboard:
+	case .Phone:
+		return esc && phone_settings_escape(app)
+	case .Appearance, .Usage, .About, .Accounts, .Computer_Use, .Keyboard:
 		return false
 	}
 	return false

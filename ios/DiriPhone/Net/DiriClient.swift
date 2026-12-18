@@ -1,4 +1,26 @@
 import Foundation
+import UIKit
+
+/// The small public identity the Mac's Phone access page shows while this
+/// iPhone is connected. No credentials, serial number or advertising ID.
+enum DeviceIdentity {
+    private static let storageKey = "diri.device.id"
+
+    static let id: String = {
+        if let saved = UserDefaults.standard.string(forKey: storageKey), !saved.isEmpty { return saved }
+        let created = UUID().uuidString
+        UserDefaults.standard.set(created, forKey: storageKey)
+        return created
+    }()
+
+    static var headers: [String: String] {
+        [
+            "X-Diri-Device-Id": id,
+            "X-Diri-Device-Name": UIDevice.current.name,
+            "X-Diri-Device-Os": "\(UIDevice.current.systemName) \(UIDevice.current.systemVersion)",
+        ]
+    }
+}
 
 /// Talks to `diri-web`, which is a frontend on a `dirijord` control socket.
 ///
@@ -196,6 +218,9 @@ actor DiriClient {
         request.httpMethod = method
         if path == "/api/spawn" { request.timeoutInterval = 330 }
         request.setValue(endpoint.token, forHTTPHeaderField: "X-Diri-Token")
+        for (field, value) in DeviceIdentity.headers {
+            request.setValue(value, forHTTPHeaderField: field)
+        }
         if let body {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
