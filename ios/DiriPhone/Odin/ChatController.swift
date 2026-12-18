@@ -66,7 +66,8 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         super.viewDidLoad()
         view.backgroundColor = Odin.Ink.surface1
         scroll.delegate = self
-        composer.modelButton.opens { [weak self] in self?.modelMenu() ?? UIMenu() }
+        composer.modelButton.showsMenuAsPrimaryAction = false
+        composer.modelButton.onTap = { [weak self] in self?.openModelPicker() }
         scroll.alwaysBounceVertical = true
         scroll.keyboardDismissMode = .interactive
         scroll.contentInsetAdjustmentBehavior = .never
@@ -530,31 +531,18 @@ final class ChatController: UIViewController, UIScrollViewDelegate {
         }
     }
 
-    private func modelMenu() -> UIMenu {
+    private func openModelPicker() {
+        guard let list = models, !list.isEmpty else { return }
         let current = picked ?? session?.model?.id
-        let activeModel = (models ?? []).first { $0.id == current }
+        let activeModel = list.first { $0.id == current }
         let currentEffort = pickedEffort ?? session?.model?.effort ?? activeModel?.effort ?? activeModel?.defaultEffort
-        var children: [UIMenuElement] = []
-        if let activeModel, let efforts = activeModel.efforts, efforts.count > 1 {
-            children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: efforts.map { level in
-                let isSelected = (currentEffort ?? activeModel.defaultEffort ?? "medium") == level
-                return UIAction(title: DiriClient.Model.effortLabel(level), state: isSelected ? .on : .off) { [weak self] _ in
-                    self?.pick(activeModel, effort: level)
-                }
-            }))
+        let picker = ModelPickerController(
+            models: list, selectedID: current, selectedEffort: currentEffort,
+            host: model.machine.isEmpty ? model.host : model.machine
+        ) { [weak self] item, effort in
+            self?.pick(item, effort: effort)
         }
-        var order: [String] = []
-        for item in models ?? [] where !order.contains(item.provider) { order.append(item.provider) }
-        children.append(contentsOf: order.map { provider in
-            UIMenu(options: .displayInline, children: (models ?? []).filter { $0.provider == provider }.map { item in
-                let logo = OdinLogo(kind: provider)
-                let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
-                return UIAction(title: item.label, image: image, state: item.id == current ? .on : .off) { [weak self] _ in
-                    self?.pick(item, effort: nil)
-                }
-            })
-        })
-        return UIMenu(children: children)
+        picker.present(from: self)
     }
 
     private func pick(_ item: DiriClient.Model, effort: String?) {

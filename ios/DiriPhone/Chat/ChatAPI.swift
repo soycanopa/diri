@@ -365,16 +365,23 @@ extension DiriClient {
         var efforts: [String]?
         var defaultEffort: String?
         var effort: String?
+        /// For an ACP agent's own model: who serves it ("OpenCode Go").
+        var source: String?
+        /// True for a provider's or agent's top Default row. Its title and tag
+        /// in the picker differ from the label used once it is chosen.
+        var isDefault: Bool?
+        var defaultTitle: String?
+        var defaultTag: String?
 
         static func effortLabel(_ raw: String) -> String {
             switch raw {
+            case "", "default": "Default"
             case "minimal": "Minimal"
             case "low": "Low"
             case "medium": "Medium"
             case "high": "High"
             case "xhigh": "Extra high"
             case "max": "Max"
-            case "default": "Default"
             default: raw.capitalized
             }
         }

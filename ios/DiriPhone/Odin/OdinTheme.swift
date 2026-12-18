@@ -121,6 +121,8 @@ extension OdinLogo {
         switch self {
         case .claude: Odin.Ink.claude
         case .antigravity: Odin.Ink.antigravity
+        case .muse: UIColor(red: 0.008, green: 0.471, blue: 0.945, alpha: 1)
+        case .minimax: UIColor(red: 1, green: 0.392, blue: 0.322, alpha: 1)
         default: Odin.Ink.text
         }
     }
@@ -129,10 +131,35 @@ extension OdinLogo {
         switch kind {
         case "claude-code", "claude": self = .claude
         case "codex", "openai": self = .openAI
-        case "gemini": self = .antigravity
+        case "gemini", "antigravity": self = .antigravity
         case "opencode": self = .openCode
+        case "grok", "grok-build": self = .grok
+        case "muse": self = .muse
+        case "minimax": self = .minimax
         default: return nil
         }
+    }
+
+    /// The mark for an ACP agent tab or model, by the agent's id or manifest name.
+    static func forACP(_ id: String) -> OdinLogo? {
+        let low = id.lowercased()
+        if low.contains("grok") { return .grok }
+        if low.contains("muse") { return .muse }
+        if low.contains("minimax") { return .minimax }
+        if low.contains("opencode") { return .openCode }
+        if low.contains("claude") { return .claude }
+        if low.contains("codex") || low.contains("openai") { return .openAI }
+        if low.contains("antigravity") || low.contains("gemini") { return .antigravity }
+        return nil
+    }
+
+    /// The mark shown in front of a model or picker tab.
+    static func forModel(id: String, provider: String) -> OdinLogo? {
+        if provider.lowercased() == "acp" {
+            let base = id.split(separator: "/", maxSplits: 1).first.map(String.init) ?? id
+            return forACP(base)
+        }
+        return OdinLogo(kind: provider)
     }
 }
 

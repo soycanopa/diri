@@ -72,7 +72,8 @@ final class NewController: UIViewController {
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        composer.modelButton.opens { [weak self] in self?.modelMenu() ?? UIMenu() }
+        composer.modelButton.showsMenuAsPrimaryAction = false
+        composer.modelButton.onTap = { [weak self] in self?.openModelPicker() }
         composer.permissionButton.opens { [weak self] in self?.permissionMenu() ?? UIMenu() }
         project.opens { [weak self] in self?.projectMenu() ?? UIMenu() }
         worktreeButton.opens { [weak self] in self?.worktreeMenu() ?? UIMenu() }
@@ -170,10 +171,10 @@ final class NewController: UIViewController {
             if chosen == nil { chosen = models.first }
         }
         if let chosen {
-            let logo = OdinLogo(kind: chosen.provider)
+            let logo = OdinLogo.forModel(id: chosen.id, provider: chosen.provider)
             let showEffort = chosenEffort.flatMap { level in
                 let isDefault = level == (chosen.defaultEffort ?? "medium") && (chosen.efforts?.count ?? 0) > 1
-                return (level != "default" && !isDefault) ? DiriClient.Model.effortLabel(level) : nil
+                return (!level.isEmpty && level != "default" && !isDefault) ? DiriClient.Model.effortLabel(level) : nil
             }
             let title = showEffort.map { "\(chosen.label) · \($0)" } ?? chosen.label
             composer.modelButton.set(title, image: logo?.image(14), tint: logo?.tint ?? Odin.Ink.muted)
@@ -219,32 +220,23 @@ final class NewController: UIViewController {
         })
     }
 
-    private func modelMenu() -> UIMenu {
-        var children: [UIMenuElement] = []
-        if let chosen, let efforts = chosen.efforts, efforts.count > 1 {
-            children.append(UIMenu(title: "Reasoning effort", options: .displayInline, children: efforts.map { level in
-                UIAction(title: DiriClient.Model.effortLabel(level), state: level == chosenEffort ? .on : .off) { [weak self] _ in
-                    self?.chosenEffort = level
-                    UserDefaults.standard.set(level, forKey: Keys.effort)
-                    self?.showChoices()
-                }
-            }))
+    private func openModelPicker() {
+        guard !models.isEmpty else { return }
+        let picker = ModelPickerController(
+            models: models, selectedID: chosen?.id, selectedEffort: chosenEffort,
+            host: model.machine.isEmpty ? model.host : model.machine
+        ) { [weak self] item, effort in
+            guard let self else { return }
+            chosen = item
+            if let effort {
+                chosenEffort = effort
+                UserDefaults.standard.set(effort, forKey: Keys.effort)
+            }
+            UserDefaults.standard.set(item.id, forKey: Keys.model)
+            reconcileEffort()
+            showChoices()
         }
-        var order: [String] = []
-        for item in models where !order.contains(item.provider) { order.append(item.provider) }
-        children.append(contentsOf: order.map { provider in
-            UIMenu(options: .displayInline, children: models.filter { $0.provider == provider }.map { item in
-                let logo = OdinLogo(kind: provider)
-                let image = logo.map { $0.image(15).withTintColor($0.tint, renderingMode: .alwaysOriginal) }
-                return UIAction(title: item.label, image: image, state: item == chosen ? .on : .off) { [weak self] _ in
-                    self?.chosen = item
-                    UserDefaults.standard.set(item.id, forKey: Keys.model)
-                    self?.reconcileEffort()
-                    self?.showChoices()
-                }
-            })
-        })
-        return UIMenu(children: children)
+        picker.present(from: self)
     }
 
     private func worktreeMenu() -> UIMenu {
@@ -395,7 +387,16 @@ final class NewController: UIViewController {
 
     private func start() {
         guard let chosen else { return }
-        let kind = ["claude": "claude-code", "openai": "codex"][chosen.provider] ?? chosen.provider
+        let provider = chosen.provider.lowercased()
+        let kind: String
+        switch provider {
+        case "claude", "claude-code": kind = "claude-code"
+        case "codex", "openai": kind = "codex"
+        case "gemini": kind = "gemini"
+        // A chat surface takes the model id; the Mac picks the model's own agent.
+        case "acp": kind = "claude-code"
+        default: kind = provider
+        }
         var options = DiriClient.StartOptions()
         if features.contains("models") {
             options.surface = "chat"

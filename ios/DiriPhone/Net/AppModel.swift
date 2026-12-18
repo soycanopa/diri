@@ -432,10 +432,12 @@ final class AppModel {
         liveGatewayID = live?.id
         if let live {
             host = live.name
+            machine = machineNames[live.id] ?? ""
             connection = .online(host: live.name)
             banner = nil
         } else {
             host = ""
+            machine = ""
             let unauthorized = results.values.contains(.unauthorized)
             connection = .offline(unauthorized ? "Token rejected" : "No paired computer answered")
             banner = unauthorized ? "That token was not accepted." : nil
