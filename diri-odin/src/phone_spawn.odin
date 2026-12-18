@@ -229,7 +229,8 @@ phone_projects :: proc(res: ^Phone_Response) {
 	q.list = make([dynamic]Project, 0, 32, q.al)
 	reached := phone_on_main(&q, proc(d: ^Daemon, q: ^Projects) {
 		for &g, i in d.state.groups {
-			p := Project{id = strings.clone(phone_group_id(&g), q.al), name = strings.clone(g.name, q.al), root = strings.clone(g.path, q.al)}
+			name := project_short_name(g.name, g.path)
+			p := Project{id = strings.clone(phone_group_id(&g), q.al), name = strings.clone(name, q.al), root = strings.clone(g.path, q.al)}
 			for &th in d.state.threads do if th.group_idx == i do p.used = max(p.used, th.updated_at)
 			append(&q.list, p)
 		}

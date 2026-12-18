@@ -98,7 +98,11 @@ Sidebar_Group :: struct {
 }
 
 group_label :: proc(g: ^Sidebar_Group, loc: Locale) -> string {
-	if g.name_len > 0 do return string(g.name_buf[:g.name_len])
+	if g.name_len > 0 {
+		name := string(g.name_buf[:g.name_len])
+		path := g.path_len > 0 ? string(g.path_buf[:g.path_len]) : ""
+		return project_short_name(name, path)
+	}
 	if g.has_key do return tr(loc, g.i18n_key)
 	return ""
 }

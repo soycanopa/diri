@@ -327,7 +327,7 @@ phone_folders_open :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		gi := phone_ensure_group(d, a.path)
 		if gi >= 0 && gi < len(d.state.groups) {
 			a.project_id = strings.clone(phone_group_id(&d.state.groups[gi]))
-			a.name = strings.clone(d.state.groups[gi].name)
+			a.name = strings.clone(project_short_name(d.state.groups[gi].name, d.state.groups[gi].path))
 		} else {
 			a.name = strings.clone(a.path[folder_basename_off(a.path):])
 		}

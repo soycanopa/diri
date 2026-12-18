@@ -178,18 +178,34 @@ path_is_tcc_protected :: proc(path, home: string) -> bool {
 	return false
 }
 
-// Derive clean display name from project directory (prefers `.git/config` owner/repo, falls back to folder name)
+// Project label for UI: drop an auto-derived remote owner prefix when the stored group name
+// is `owner/repo` and the folder's own name is `repo` (e.g. "soycanopa/powermove" -> "powermove").
+project_short_name :: proc(name, path: string) -> string {
+	trimmed := strings.trim_right(strings.trim_space(name), "/")
+	if slash := strings.last_index_byte(trimmed, '/'); slash >= 0 && slash + 1 < len(trimmed) {
+		suffix := trimmed[slash + 1:]
+		p := strings.trim_right(strings.trim_space(path), "/")
+		if pslash := strings.last_index_byte(p, '/'); pslash >= 0 && pslash + 1 < len(p) && p[pslash + 1:] == suffix {
+			return suffix
+		}
+	}
+	return trimmed
+}
+
+// Derive clean display name from project directory (prefers the `.git/config` repository
+// name without its owner prefix, falls back to the folder name).
 resolve_project_display_name :: proc(cwd: string, out_buf: []u8) -> int {
 	trimmed := strings.trim_right(path_clean(cwd), "/")
 	if len(trimmed) == 0 do return 0
 
-	// Try reading `<cwd>/.git/config` for crisp `owner/repo` — skip TCC-protected folders so
+	// Try reading `<cwd>/.git/config` for the repository name — skip TCC-protected folders so
 	// passive history scans never trigger unsolicited macOS folder prompts.
 	home := os.get_env("HOME", context.temp_allocator)
 	if !path_is_tcc_protected(trimmed, home) {
 		git_cfg_path := fmt.tprintf("%s/.git/config", trimmed)
 		if raw, err := os.read_entire_file_from_path(git_cfg_path, context.temp_allocator); err == nil {
 			if repo, ok := parse_git_owner_repo(string(raw)); ok && len(repo) > 0 {
+				if slash := strings.last_index_byte(repo, '/'); slash >= 0 && slash + 1 < len(repo) do repo = repo[slash + 1:]
 				n := min(len(repo), len(out_buf))
 				copy(out_buf[:n], repo[:n])
 				return n
@@ -626,6 +642,14 @@ test_git_config_owner_repo_parsing :: proc(t: ^testing.T) {
 	n2, ok2 := parse_git_owner_repo(https_cfg)
 	testing.expect(t, ok2)
 	testing.expect_value(t, n2, "cristicretu/diri")
+}
+
+@(test)
+test_project_short_name_drops_owner_prefix_only_when_it_matches_folder :: proc(t: ^testing.T) {
+	testing.expect_value(t, project_short_name("soycanopa/powermove", "/Volumes/Masa/Projects/Mac/powermove"), "powermove")
+	testing.expect_value(t, project_short_name("acme/web", "/tmp/diri-toolbar-fixture"), "acme/web")
+	testing.expect_value(t, project_short_name("powermove", "/Volumes/Masa/Projects/Mac/powermove"), "powermove")
+	testing.expect_value(t, project_short_name("soycanopa/powermove", ""), "soycanopa/powermove")
 }
 
 @(test)
