@@ -396,6 +396,39 @@ extension DiriClient {
         try decode(ModelList.self, from: try await send(try request("/api/models")))
     }
 
+    // MARK: - Provider settings
+
+    struct ProviderModel: Decodable, Hashable, Identifiable, Sendable {
+        var id: String
+        var label: String
+        var enabled: Bool
+    }
+
+    struct Provider: Decodable, Hashable, Identifiable, Sendable {
+        var id: String
+        var name: String
+        var detail: String?
+        var enabled: Bool
+        var installed: Bool
+        var models: [ProviderModel]? 
+    }
+
+    struct ProviderList: Decodable, Sendable {
+        var providers: [Provider]
+    }
+
+    func providers() async throws -> [Provider] {
+        try decode(ProviderList.self, from: try await send(try request("/api/providers"))).providers
+    }
+
+    func setProvider(_ id: String, enabled: Bool) async throws {
+        _ = try await send(try request("/api/provider", method: "POST", body: ["id": id, "enabled": enabled]))
+    }
+
+    func setProviderModel(_ id: String, enabled: Bool) async throws {
+        _ = try await send(try request("/api/provider/model", method: "POST", body: ["id": id, "enabled": enabled]))
+    }
+
     // MARK: - Session history (⌘Y)
 
     struct HistoryItem: Decodable, Hashable, Sendable {

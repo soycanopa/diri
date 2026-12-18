@@ -17,6 +17,7 @@ struct DiriPhoneApp: App {
             }
             .environment(model)
             .tint(Tokens.Ink.primary)
+            .onAppear { AppearanceSetting.apply() }
             .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
             .onOpenURL { url in
                 if DiriClient.Endpoint(enrolmentURL: url.absoluteString) != nil {

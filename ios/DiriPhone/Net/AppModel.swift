@@ -860,6 +860,21 @@ final class AppModel {
         return try await client.models()
     }
 
+    func providers() async throws -> [DiriClient.Provider] {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        return try await client.providers()
+    }
+
+    func setProvider(_ id: String, enabled: Bool) async throws {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        try await client.setProvider(id, enabled: enabled)
+    }
+
+    func setProviderModel(_ id: String, enabled: Bool) async throws {
+        guard let client = liveClient else { throw DiriClient.Failure.daemonUnreachable("No paired computer answered.") }
+        try await client.setProviderModel(id, enabled: enabled)
+    }
+
     func send(_ text: String, to id: String) async throws {
         try await requireClient(id).send(text: text, to: id)
     }
