@@ -25,12 +25,13 @@ Mcp_Wait :: struct {
 
 @(private = "file") g_waits: [dynamic]^Mcp_Wait // the loop's thread only
 @(private = "file") g_out_mu: sync.Mutex
+g_mcp_stdout_fd: i32 = 1 // mcp_diri_run_stdio sets it: on Windows stdout is a HANDLE, not 1
 
 // One reply line on stdout, never interleaved with another.
 mcp_write_reply :: proc(reply: string) -> bool {
 	sync.mutex_lock(&g_out_mu)
 	defer sync.mutex_unlock(&g_out_mu)
-	return daemon_send_line(1, reply)
+	return daemon_send_line(g_mcp_stdout_fd, reply)
 }
 
 mcp_wait_cancelled :: proc(srv: ^Mcp_Server) -> bool {
@@ -179,7 +180,11 @@ wait_inbox_news :: proc(inbox: ^Wait_Inbox, th: ^Store_Thread) -> Wait_News {
 }
 
 // What the agent is told when its wait ends early.
-wait_inbox_note :: proc(news: Wait_News) -> string {
+wait_inbox_note :: proc(news: Wait_News, many := false) -> string {
+	if many {
+		if news == .Queued do return "You have a new message. It is held until your turn ends, so end your turn now to read it. The remaining sessions are still working; the reply of each one you started comes to you as a new message."
+		return "You have a new message. The remaining sessions are still working; answer the message. The reply of each one you started comes to you as a new message."
+	}
 	if news == .Queued {
 		return "You have a new message. It is held until your turn ends, so end your turn now to read it. This session is still working; when it finishes, its reply comes to you as a new message."
 	}

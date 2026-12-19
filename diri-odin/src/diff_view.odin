@@ -310,7 +310,7 @@ diff_view_set_scope :: proc(scope: Diff_Scope) {
 
 diff_agent_idx :: proc(app: ^App_State) -> int {
 	for i in 0 ..< app.agent_count {
-		if app.agents[i].kind == .Diff do return i
+		if row_kind(&app.agents[i]) == .Diff do return i
 	}
 	return -1
 }
@@ -320,7 +320,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 	clean := strings.trim_right(strings.trim_space(cwd), "/")
 	if len(clean) == 0 do return
 	src := app.active_agent
-	if src < 0 || src >= app.agent_count || app.agents[src].kind == .Diff do return
+	if src < 0 || src >= app.agent_count || row_kind(&app.agents[src]) == .Diff do return
 	src_id := strings.clone(agent_id(&app.agents[src]), context.temp_allocator)
 	same_target := diff_view_cwd() == clean && diff_view_tid() == src_id
 	scope := same_target && g_dv.res != nil ? g_dv.scope : (prefer_branch ? Diff_Scope.Branch : Diff_Scope.Uncommitted)
@@ -332,7 +332,7 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 		if di < 0 do return
 		gidx := app.agents[find_agent_idx_by_id(app, src_id)].group
 		a := &app.agents[di]
-		a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
+		a^ = Agent_Thread{data = Diff_Data{}, group = gidx, sort_ts = diri_now_unix()}
 		ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
 		ws_set(a.title_buf[:], &a.title_len, "Changes")
 	} else {
@@ -349,8 +349,13 @@ diff_view_open :: proc(app: ^App_State, cwd: string, prefer_branch: bool) {
 }
 
 // Opens the Changes pane and scrolls directly to `file_path` (relative or absolute).
-diff_view_open_changes_file :: proc(app: ^App_State, cwd, file_path: string) {
-	diff_view_open(app, cwd, false)
+diff_view_open_changes_file :: proc(app: ^App_State, cwd, file_path: string, scope_opt: Maybe(Diff_Scope) = nil) {
+	prefer_branch := false
+	if sc, has := scope_opt.?; has do prefer_branch = sc == .Branch
+	diff_view_open(app, cwd, prefer_branch)
+	if sc, has := scope_opt.?; has && g_dv.scope != sc {
+		diff_view_set_scope(sc)
+	}
 	if len(file_path) == 0 do return
 	rel := td_rel_path(file_path, strings.trim_right(strings.trim_space(cwd), "/"))
 	n := min(len(rel), len(g_dv.jump_path))
@@ -388,13 +393,13 @@ diff_prefetch_tick :: proc(app: ^App_State, is_home: bool) {
 	diff_cache_trim() // the Changes view may have closed or moved on: drop what's off screen past the budget
 	if is_home || app.active_agent < 0 || app.active_agent >= app.agent_count do return
 	a := &app.agents[app.active_agent]
-	if a.kind != .Chat && a.kind != .Terminal {
+	if row_kind(a) != .Chat && row_kind(a) != .Terminal {
 		// The Changes tab itself: refresh when its source thread's run ends.
-		if a.kind == .Diff do diff_view_track_source(app)
+		if row_kind(a) == .Diff do diff_view_track_source(app)
 		return
 	}
 	id := agent_id(a)
-	msgs, running := a.msg_count, false
+	msgs, running := len(row_offline_msgs(a)), false
 	if st := app_store_thread_for_agent(app, app.active_agent); st != nil {
 		msgs, running = len(st.messages), thread_working(st)
 	}
@@ -903,11 +908,17 @@ dv_class_color :: proc(c: ^Diff_Colors, th: ^Theme, k: Syn_Class, plain: Color) 
 
 // Display column of byte `pos` (tabs to 4, UTF-8 continuation bytes take no column).
 dv_col_of :: proc(s: string, pos: int) -> int {
-	col := 0
-	for i in 0 ..< min(pos, len(s)) {
+	return dv_advance_col(s, 0, min(pos, len(s)), 0)
+}
+
+@(private = "file")
+dv_advance_col :: #force_inline proc(s: string, from, to, col_in: int) -> int {
+	col := col_in
+	end := min(to, len(s))
+	for i in from ..< end {
 		c := s[i]
 		if c == '\t' {
-			col += 4 - (col % 4)
+			col += 4 - (col & 3)
 		} else if (c & 0xC0) != 0x80 && c != '\r' {
 			col += 1
 		}
@@ -924,7 +935,7 @@ dv_draw_seg :: proc(dl: ^Draw_List, s: string, lo, hi, col_in: int, x0, baseline
 		if col >= vis_hi do return col
 		c := s[i]
 		if c == '\t' {
-			col += 4 - (col % 4)
+			col += 4 - (col & 3)
 			i += 1
 			continue
 		}
@@ -951,11 +962,7 @@ dv_draw_seg :: proc(dl: ^Draw_List, s: string, lo, hi, col_in: int, x0, baseline
 		if start >= 0 && j > start {
 			draw_text(dl, s[start:j], x0 + f32(start_col) * mw, baseline, DIFF_CODE_PT, color, .Mono)
 		}
-		// Skip whatever is left of the run past the visible edge.
-		for j < hi && s[j] != '\t' && s[j] != '\r' {
-			if (s[j] & 0xC0) != 0x80 do run_col += 1
-			j += 1
-		}
+		if run_col >= vis_hi do return run_col
 		col = run_col
 		i = j
 	}
@@ -968,10 +975,20 @@ dv_draw_code :: proc(dl: ^Draw_List, th: ^Theme, dc: ^Diff_Colors, text: string,
 	old := clip_push(dl, Rect{x, y, w, h})
 	defer dl.clip = old
 	x0 := x - hscroll
-	for r in words {
-		c0 := dv_col_of(text, int(r.start))
-		c1 := dv_col_of(text, int(r.start + r.len))
-		if c1 > c0 do draw_rect(dl, Rect{x0 + f32(c0) * mw, y + 2, f32(c1 - c0) * mw, h - 4}, word_bg, 3)
+	if len(words) > 0 {
+		wpos, wcol := 0, 0
+		for r in words {
+			rs := min(int(r.start), len(text))
+			re := min(int(r.start + r.len), len(text))
+			if rs < wpos {
+				wpos, wcol = 0, 0
+			}
+			wcol = dv_advance_col(text, wpos, rs, wcol)
+			c0 := wcol
+			wcol = dv_advance_col(text, rs, re, wcol)
+			wpos = re
+			if wcol > c0 do draw_rect(dl, Rect{x0 + f32(c0) * mw, y + 2, f32(wcol - c0) * mw, h - 4}, word_bg, 3)
+		}
 	}
 	vis_lo := max(0, int(hscroll / mw) - 1)
 	vis_hi := vis_lo + int(w / mw) + 3
@@ -997,11 +1014,18 @@ dv_line_spans :: proc(p: ^Diff_Patch, ln: ^Diff_Line) -> (toks: []Syn_Span, word
 }
 
 @(private = "file")
-dv_draw_num :: proc(dl: ^Draw_List, no: i32, right_x: f32, y, h: f32, col: Color) {
+dv_draw_num :: proc(dl: ^Draw_List, no: i32, right_x: f32, y, h, num_w: f32, col: Color) {
 	if no <= 0 do return
-	nb: [16]u8
-	s := fmt.bprintf(nb[:], "%d", no)
-	w := f32(len(s)) * measure_text("0", DIFF_NUM_PT, .Mono)
+	nb: [16]u8 = ---
+	k := len(nb)
+	v := no
+	for v > 0 {
+		k -= 1
+		nb[k] = u8('0' + v % 10)
+		v /= 10
+	}
+	s := string(nb[k:])
+	w := f32(len(s)) * num_w
 	draw_text(dl, s, right_x - w, y + h * 0.5 + DIFF_NUM_PT * 0.35, DIFF_NUM_PT, col, .Mono)
 }
 
@@ -1378,7 +1402,8 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			}
 			f := &p.files[n.entry]
 			name := row.name
-			if f.status == .Renamed do name = fmt.tprintf("%s ← %s", row.name, f.old_path)
+			nb: [1024]u8
+			if f.status == .Renamed do name = fmt.bprintf(nb[:], "%s ← %s", row.name, f.old_path)
 			fv_draw_tree_row(dl, th, r, row.depth, name, "", false, false, dv_status_byte(f), i32(f.additions), i32(f.deletions),
 				false, int(n.entry) == cur_file, hov_list && rect_contains(r, mx, my), hov_list)
 		}
@@ -1391,7 +1416,8 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 	bold := clip_push(dl, body)
 	dc := diff_colors(th)
 	mw := measure_text("0", DIFF_CODE_PT, .Mono)
-	nw := measure_text("0", DIFF_NUM_PT, .Mono) * f32(v.num_cols)
+	num_w := measure_text("0", DIFF_NUM_PT, .Mono)
+	nw := num_w * f32(v.num_cols)
 	split := v.layout == .Split
 	half := split ? math.floor(body.w * 0.5) : body.w
 	// Unified: [old no][new no][sign] code.  Split: per half [no][sign] code.
@@ -1487,8 +1513,8 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 				draw_rect(dl, Rect{body.x, y, gutter, rh}, gbg)
 			}
 			if in_sel do draw_rect(dl, r, dc.sel_bg)
-			dv_draw_num(dl, ln.old_no, body.x + 8 + nw, y, rh, th.text_muted)
-			dv_draw_num(dl, ln.new_no, body.x + 18 + nw * 2, y, rh, th.text_muted)
+			dv_draw_num(dl, ln.old_no, body.x + 8 + nw, y, rh, num_w, th.text_muted)
+			dv_draw_num(dl, ln.new_no, body.x + 18 + nw * 2, y, rh, num_w, th.text_muted)
 			if ln.kind == .No_Newline {
 				draw_text_ellipsized(dl, "No newline at end of file", code_x, r, code_w, 11.0, th.text_muted, .Regular)
 			} else {
@@ -1505,13 +1531,13 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 			if split {
 				for side in 0 ..< 2 {
 					hx := body.x + f32(side) * half
-					dv_draw_num(dl, side == 0 ? row.c : row.b, hx + 8 + nw, y, rh, th.text_muted)
+					dv_draw_num(dl, side == 0 ? row.c : row.b, hx + 8 + nw, y, rh, num_w, th.text_muted)
 					dv_draw_code(dl, th, &dc, cl.text, toks, nil, {}, hx + gutter + sign_w, y, half - gutter - sign_w - 8, rh, v.hscroll, mw, th.text)
 				}
 				draw_rect(dl, Rect{body.x + half, y, 1, rh}, th.border)
 			} else {
-				dv_draw_num(dl, row.c, body.x + 8 + nw, y, rh, th.text_muted)
-				dv_draw_num(dl, row.b, body.x + 18 + nw * 2, y, rh, th.text_muted)
+				dv_draw_num(dl, row.c, body.x + 8 + nw, y, rh, num_w, th.text_muted)
+				dv_draw_num(dl, row.b, body.x + 18 + nw * 2, y, rh, num_w, th.text_muted)
 				dv_draw_code(dl, th, &dc, cl.text, toks, nil, {}, code_x, y, code_w, rh, v.hscroll, mw, th.text)
 			}
 		case .Split:
@@ -1539,7 +1565,7 @@ diff_view_draw :: proc(dl: ^Draw_List, th: ^Theme, app: ^App_State, pane: Rect, 
 					draw_rect(dl, Rect{hx, y, gutter, rh}, gbg)
 				}
 				if in_sel && u8(side) == v.sel.side do draw_rect(dl, hr, dc.sel_bg)
-				dv_draw_num(dl, side == 0 ? ln.old_no : ln.new_no, hx + 8 + nw, y, rh, th.text_muted)
+				dv_draw_num(dl, side == 0 ? ln.old_no : ln.new_no, hx + 8 + nw, y, rh, num_w, th.text_muted)
 				if len(sign) > 0 do draw_text(dl, sign, hx + gutter + 2, y + rh * 0.5 + DIFF_CODE_PT * 0.35, DIFF_CODE_PT, sign_col, .Mono)
 				if g_df.open do diff_find_draw_line_hits(dl, &g_df, li, ln.text, hx + gutter + sign_w, y, half - gutter - sign_w - 8, rh, v.hscroll, mw)
 				toks, words := dv_line_spans(p, ln)
@@ -1692,7 +1718,8 @@ dv_draw_file_header :: proc(dl: ^Draw_List, th: ^Theme, v: ^Diff_View, fi: i32, 
 		draw_chevron_down(dl, r.x + 16, r.y + r.h * 0.5, hov ? th.text : th.text_muted, false)
 	}
 	disp := path
-	if f.status == .Renamed do disp = fmt.tprintf("%s → %s", f.old_path, f.new_path)
+	pb: [1024]u8
+	if f.status == .Renamed do disp = fmt.bprintf(pb[:], "%s → %s", f.old_path, f.new_path)
 	ab, db: [24]u8
 	dstr := fmt.bprintf(db[:], "-%d", f.deletions)
 	astr := fmt.bprintf(ab[:], "+%d", f.additions)

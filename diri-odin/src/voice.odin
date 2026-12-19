@@ -51,9 +51,9 @@ Voice_STT_Phase :: enum {
 }
 
 // Global read-aloud policy (Settings > Notifications > Read replies aloud):
-//   Per_Chat  — default: off on every chat until toggled on in the chat header or ⌘K.
-//   All_Chats — on globally for every chat; the header speaker can mute individual chats.
-//   Off       — off everywhere; hides the chat header speaker toggle.
+//   Per_Chat  — default: off on every chat until toggled on in the workspace popover or ⌘K.
+//   All_Chats — on globally for every chat; the popover switch can mute individual chats.
+//   Off       — off everywhere; hides the popover switch.
 Voice_Speak_Mode :: enum u8 {
 	Per_Chat  = 0,
 	All_Chats = 1,
@@ -1111,6 +1111,12 @@ voice_poll_thread_completion :: proc(
 		return false
 	}
 
+	if msg_count < e.last_msg_count { // messages taken out (a rewind, a removed ghost): nothing new to read
+		e.was_running = false
+		e.last_msg_count = msg_count
+		e.last_text_len = last_text_len
+		return false
+	}
 	finished_now := e.was_running && !running
 	new_reply := !last_from_user && last_text_len > 0 &&
 		(finished_now || msg_count > e.last_msg_count || last_text_len != e.last_text_len)
@@ -1646,6 +1652,8 @@ test_voice_speak_mode_and_per_chat_overrides :: proc(t: ^testing.T) {
 	testing.expect(t, !voice_poll_thread_completion(&v, "t-1", true, 3, true, 12), "running turn does not speak yet")
 	testing.expect(t, voice_poll_thread_completion(&v, "t-1", false, 4, false, 55), "freshly finished turn in enabled chat speaks")
 	testing.expect(t, !voice_poll_thread_completion(&v, "t-1", false, 4, false, 55), "same reply does not repeat")
+	testing.expect(t, !voice_poll_thread_completion(&v, "t-1", false, 5, true, 9), "a follow-up shown as sent")
+	testing.expect(t, !voice_poll_thread_completion(&v, "t-1", false, 4, false, 55), "it is taken out: the reply before it is not read again")
 
 	// Disabled chat t-2 finishes a turn -> stays silent.
 	testing.expect(t, !voice_poll_thread_completion(&v, "t-2", false, 1, true, 10), "t-2 baseline")

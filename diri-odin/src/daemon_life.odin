@@ -38,7 +38,7 @@ dlog_as :: proc(who: string, format: string, args: ..any) {
 	ts: [32]u8
 	n := diri_log_timestamp(&ts[0], i32(len(ts)))
 	line := fmt.tprintf("%s %s[%d]: %s\n", string(ts[:n]), who, diri_getpid(), fmt.tprintf(format, ..args))
-	diri_fd_write_all(2, raw_data(line), i32(len(line)))
+	diri_fd_write_all(diri_stdio_fd(2), raw_data(line), i32(len(line))) // stderr is the log file; not "2" on Windows
 }
 
 dlog :: proc(format: string, args: ..any) {
@@ -179,6 +179,10 @@ dlife_rehome :: proc(d: ^Daemon, exe, build: string) -> bool {
 	d.listen_fd = -1
 	diri_unlink_file(csock)
 	dterm_service_stop(false) // releases <sock>.term; terminals are saved, none runs
+	if g_daemon_lock_fd >= 0 { // the replacement takes it (daemon_run)
+		diri_fd_close(g_daemon_lock_fd)
+		g_daemon_lock_fd = -1
+	}
 	if daemon_spawn_exe(exe, clog, csock, cstate, "rehome") == 0 {
 		for _ in 0 ..< 250 { // the CLI's next step expects a daemon on the socket
 			if fd := diri_uds_connect(csock); fd >= 0 {
@@ -194,6 +198,7 @@ dlife_rehome :: proc(d: ^Daemon, exe, build: string) -> bool {
 		return true
 	}
 	// launchd and the detached spawn both failed: keep serving and hand off in place.
+	g_daemon_lock_fd = diri_lock_file_wait(strings.clone_to_cstring(daemon_lock_path(d.sock_path), context.temp_allocator), 1000)
 	d.listen_fd = diri_uds_listen(csock)
 	if d.listen_fd < 0 {
 		g_dlife_exit_reason = "lost its socket while restarting"
@@ -258,10 +263,9 @@ test_daemon_tests_never_reach_the_real_daemon :: proc(t: ^testing.T) {
 	creal := strings.clone_to_cstring(real, context.temp_allocator)
 	testing.expect(t, daemon_spawn(creal, creal, creal) != 0, "spawn refused")
 	c: Daemon_Client
-	c.fd = -1
 	c.sock_path = real
 	testing.expect(t, !daemon_client_connect_or_spawn(&c), "the app's connect refused")
-	testing.expect_value(t, c.fd, i32(-1))
+	testing.expect(t, !daemon_client_connected(&c))
 	delete(c.rx_buf)
 }
 

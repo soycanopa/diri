@@ -130,7 +130,7 @@ test_models_cache_roundtrip :: proc(t: ^testing.T) {
 test_models_empty_provider_is_honest :: proc(t: ^testing.T) {
 	defer free_all(context.temp_allocator)
 	per: [Agent_Provider][dynamic]Model_Entry
-	status := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Unavailable, .Antigravity = .Empty, .Acp = .Unavailable}
+	status := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Unavailable, .Antigravity = .Empty, .Grok = .Unavailable, .Acp = .Unavailable}
 	for p in Agent_Provider do per[p] = make([dynamic]Model_Entry, 0, 16, context.temp_allocator)
 	models_parse_claude_init(MODEL_FIXTURE_CLAUDE_INIT, &per[.Claude], context.temp_allocator)
 	b := model_bank_build(&per, status, 1, context.temp_allocator)
@@ -164,7 +164,7 @@ test_models_unknown_id_displays_raw :: proc(t: ^testing.T) {
 	x := model_spec_by_id("gpt-9-unlisted")
 	testing.expect_value(t, x.label, "gpt-9-unlisted")
 	testing.expect_value(t, x.provider, Agent_Provider.Codex)
-	testing.expect_value(t, x.logo_id, i32(1))
+	testing.expect_value(t, x.logo_id, Logo_Kind.Codex)
 	legacy := model_spec_by_id("codex")
 	testing.expect_value(t, legacy.label, "codex")
 	testing.expect_value(t, legacy.provider, Agent_Provider.Codex)
@@ -191,10 +191,10 @@ test_models_composer_selection_keeps_unknown_id :: proc(t: ^testing.T) {
 	app := new(App_State)
 	defer free(app)
 	model_select_id(app, "gpt-6.2-astra")
-	testing.expect(t, app.assistant_mode >= 0)
+	testing.expect(t, model_index_by_id(model_selected_id()) >= 0)
 	testing.expect_value(t, model_current(app).label, "GPT-6.2-Astra")
 	model_select_id(app, "claude-retired-model")
-	testing.expect_value(t, app.assistant_mode, -1)
+	testing.expect_value(t, model_index_by_id(model_selected_id()), -1)
 	cur := model_current(app)
 	testing.expect_value(t, cur.label, "claude-retired-model")
 	testing.expect_value(t, cur.id, "claude-retired-model")

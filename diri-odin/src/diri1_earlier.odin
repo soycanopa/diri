@@ -175,7 +175,7 @@ d1_earlier_chats :: proc(path: string, out: ^map[string]i64) {
 		threads := st["threads"].(json.Array) or_continue
 		for t in threads {
 			to := t.(json.Object) or_continue
-			for k in ([3]string{"claude_sid", "codex_sid", "gemini_sid"}) {
+			for k in ([4]string{"claude_sid", "codex_sid", "gemini_sid", "grok_sid"}) {
 				if c := json_obj_str(to, k, ""); len(c) > 0 && ts > out[c] do out[strings.clone(c, context.temp_allocator)] = ts
 			}
 		}
@@ -204,9 +204,9 @@ d1_earlier_numbers :: proc(app: ^App_State, scan: ^Diri1_Migration_Scan) {
 	}
 }
 
-// Both launch imports (1.0, herdr) are in: what they didn't ask for belongs to sessions that are gone.
+// Launch imports (1.0, herdr, Rex) are in: what they didn't ask for belongs to sessions that are gone.
 ui_imported_done :: proc(app: ^App_State) {
-	if g_bg_diri1_in_flight || g_wl_herdr_in_flight || app.d1_rows.has_scan || app.ui_view.imported == nil do return
+	if g_bg_diri1_in_flight || g_wl_herdr_in_flight || g_wl_rex_in_flight || app.d1_rows.has_scan || app.ui_view.imported == nil do return
 	ui_imported_clear(app)
 	ui_view_save(app)
 }

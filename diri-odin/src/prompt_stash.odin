@@ -37,7 +37,7 @@ Stash_Context :: struct {
 	pr_title:    string,
 	pr_branch:   string,
 	pr_url:      string,
-	pr_state:    string,
+	pr_state:    Pr_State,
 }
 
 Prompt_Stash_Entry :: struct {
@@ -91,7 +91,6 @@ stash_entry_free :: proc(e: ^Prompt_Stash_Entry) {
 		delete(c.pr_title, h)
 		delete(c.pr_branch, h)
 		delete(c.pr_url, h)
-		delete(c.pr_state, h)
 	}
 	delete(e.contexts)
 	e^ = {}
@@ -136,7 +135,8 @@ prompt_stash_count :: proc() -> int {
 
 composer_has_stashable_draft :: proc(app: ^App_State) -> bool {
 	if app == nil do return false
-	if len(strings.trim_space(field_str(&app.composer_field))) > 0 do return true
+	// trim_left_space stops at the first non-whitespace rune (O(1) on non-blank drafts vs O(N) trim_right_space).
+	if len(strings.trim_left_space(field_str(&app.composer_field))) > 0 do return true
 	if g_cq.n > 0 || g_paste_chips.n > 0 || g_ctx_chips.n > 0 do return true
 	return false
 }
@@ -209,9 +209,9 @@ stash_parts_write :: proc(sb: ^strings.Builder, e: ^Prompt_Stash_Entry, pastes :
 				strings.write_string(sb, `,"pr_url":`)
 				json_write_str(sb, c.pr_url)
 			}
-			if len(c.pr_state) > 0 {
+			if c.pr_state != .Unknown {
 				strings.write_string(sb, `,"pr_state":`)
-				json_write_str(sb, c.pr_state)
+				json_write_str(sb, pr_state_wire(c.pr_state))
 			}
 			strings.write_byte(sb, '}')
 		}
@@ -279,7 +279,7 @@ stash_parts_read :: proc(o: json.Object, e: ^Prompt_Stash_Entry) {
 				pr_title    = strings.clone(json_obj_str(co, "pr_title", ""), h),
 				pr_branch   = strings.clone(json_obj_str(co, "pr_branch", ""), h),
 				pr_url      = strings.clone(json_obj_str(co, "pr_url", ""), h),
-				pr_state    = strings.clone(json_obj_str(co, "pr_state", ""), h),
+				pr_state    = pr_state_parse(json_obj_str(co, "pr_state", "")),
 			})
 		}
 	}
@@ -359,7 +359,7 @@ stash_parts_capture :: proc(e: ^Prompt_Stash_Entry, txt: string, quotes := true,
 			pr_title    = strings.clone(c.pr_title, h),
 			pr_branch   = strings.clone(c.pr_branch, h),
 			pr_url      = strings.clone(c.pr_url, h),
-			pr_state    = strings.clone(c.pr_state, h),
+			pr_state    = c.pr_state,
 		})
 	}
 }
@@ -602,11 +602,18 @@ prompt_stash_draw_popover :: proc(dl: ^Draw_List, app: ^App_State, comp_r: Rect,
 	sr := rect_scale_center(Rect{anchor_x, anchor_y, pop_w, pop_h}, 0.96 + 0.04 * alpha)
 	g_stash.popover_r = sr
 
-	sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
-	draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
-	bg := surface_color(th, 4); bg[3] *= alpha
-	bdr := th.border_strong; bdr[3] *= alpha
-	draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
+	ps_glass := glass_enabled() && !glass_workspace_covered()
+	ps_tok: Glass_Token
+	if ps_glass {
+		ps_tok = glass_surface_begin(dl, GLASS_ID_STASH, sr, 12.0, alpha = alpha)
+	} else {
+		sh_a := (th.dark ? f32(0.46) : f32(0.12)) * alpha
+		draw_shadow(dl, sr, 12.0, 22.0, 8.0, Color{0, 0, 0, sh_a})
+		bg := surface_color(th, 4); bg[3] *= alpha
+		bdr := th.border_strong; bdr[3] *= alpha
+		draw_rect(dl, sr, bg, 12.0, bdr, 1.0)
+	}
+	defer if ps_glass do glass_surface_end(dl, ps_tok)
 	old := clip_push(dl, sr)
 	defer dl.clip = old
 

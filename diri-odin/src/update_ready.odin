@@ -305,8 +305,8 @@ un_now :: proc(app: ^App_State) -> f64 {return g_un_clock >= 0 ? g_un_clock : ap
 un_sessions_alive :: proc(app: ^App_State) -> bool {
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.is_thinking || a.needs_attention do return true
-		if a.kind != .Terminal do continue
+		if row_working(a) || a.needs_attention do return true
+		if row_kind(a) != .Terminal do continue
 		if ts := app_term_for_agent(app, i); ts != nil && !ts.exited do return true
 	}
 	return false
@@ -364,13 +364,14 @@ update_note_frame :: proc(app: ^App_State, sidebar_w, dt: f32) -> (anim: bool) {
 		ask     = ask,
 		now     = now,
 		key     = key && place && free,
-		clear   = !app.mouse_down && !app.sb_drag.active && !app.resizing_sidebar && !rect_contains(under, mx, my),
+		clear   = !app.mouse_down && !sb_drag_active(&app.sb_drag) && !app.resizing_sidebar && !rect_contains(under, mx, my),
 		hover   = free && n.grow.value > 0.5 && rect_contains(under, mx, my),
-		settled = app.client.connected && app.layout_store.restored && app.client.terms_version > 0,
+		settled = daemon_client_connected(&app.client) && app.layout_store.restored && app.client.terms_version > 0,
 		alive   = un_sessions_alive(app),
 	})
 	if n.phase != was do un_changed(app, was)
 	if install {
+		_ = daemon_client_turn_resume_mark_update(&app.client) // turn_resume.odin: mark live turns as planned update
 		bbuf: [64]u8
 		un_save(n, un_build_id(bbuf[:]), wave = key)
 		when UPDATE_NOTE_DEV {if g_un_clock < 0 do un_dev_install()} else {when ODIN_OS == .Darwin {diri_os_updater_install_now()} else {desk_install_now()}}
@@ -433,9 +434,10 @@ g_un_force_reduce: bool // headless renders
 update_note_layout :: proc(sg: ^Sidebar_Geom, loc: Locale) {
 	sg.update_r = {}
 	n := &g_un
+	n.usage_w, n.usage_taken, n.entry_w = sg.usage_r.w, 0, 0
 	if n.vis.value <= 0 && n.phase == .None do return
 	w := measure_text(tr(loc, .Update_Ready), UN_PT, .Regular) + 20
-	x1 := sg.settings_r.x - 4
+	x1 := (sg.mem_r.w > 0 ? sg.mem_r.x : sg.settings_r.x) - 4
 	sg.update_r = Rect{x1 - w, sg.usage_r.y, w, sg.usage_r.h}
 	taken := (1 - clamp(n.grow.value, 0, 1)) * clamp(n.vis.value, 0, 1)
 	n.usage_w, n.usage_taken, n.entry_w = sg.usage_r.w, taken, w
@@ -448,7 +450,7 @@ update_note_up :: proc() -> bool {return g_un.grow.value > 0.01 && g_un.vis.valu
 // The usage summary beside the entry. What doesn't fit goes whole, tokens first, then "Today",
 // and the cost slides over: never a cut number. False when the footer draws it as usual.
 update_note_usage_draw :: proc(dl: ^Draw_List, r: Rect, today, label: string, pt: f32, today_c, label_c: Color) -> bool {
-	if g_un.vis.value <= 0 do return false
+	if g_un.vis.value <= 0 && !g_mem_pressure.visible do return false
 	cost, rest := label, ""
 	if i := strings.index(label, " ·"); i >= 0 do cost, rest = label[:i], label[i:]
 	n := &g_un

@@ -29,7 +29,7 @@ ADUI_MENU_PAD :: 6.0
 ADUI_MENU_MAX_H :: 300.0
 
 @(private = "file")
-AGENT_DEF_PROVS := [3]Agent_Provider{.Claude, .Codex, .Antigravity}
+AGENT_DEF_PROVS := [4]Agent_Provider{.Claude, .Codex, .Antigravity, .Grok}
 
 // 3 text fields per built-in provider: 0 = binary_path, 1 = extra_args, 2 = env_vars.
 @(private = "file")
@@ -39,8 +39,8 @@ AGENT_DEF_FIELDS_PER :: 3
 Agent_Def_UI :: struct {
 	synced:        bool,
 	probed:        bool,
-	fields:        [3 * AGENT_DEF_FIELDS_PER]Text_Field,
-	focus_slot:    int, // -1 = none, 0..8 = prov*3 + kind
+	fields:        [4 * AGENT_DEF_FIELDS_PER]Text_Field,
+	focus_slot:    int, // -1 = none, 0..11 = prov*3 + kind
 	menu:          Agent_Def_Menu,
 	menu_idx:      int,
 	menu_acp:      bool,
@@ -50,12 +50,12 @@ Agent_Def_UI :: struct {
 	opt_ids:       [AGENT_DEF_OPT_MAX]string,
 	opt_eff:       [AGENT_DEF_OPT_MAX]Effort_Level,
 	opt_n:         int,
-	toggle_r:      [3]Rect,
-	check_r:       [3]Rect,
-	model_r:       [3]Rect,
-	effort_r:      [3]Rect,
-	field_r:       [3 * AGENT_DEF_FIELDS_PER]Rect,
-	field_tx:      [3 * AGENT_DEF_FIELDS_PER]f32,
+	toggle_r:      [4]Rect,
+	check_r:       [4]Rect,
+	model_r:       [4]Rect,
+	effort_r:      [4]Rect,
+	field_r:       [4 * AGENT_DEF_FIELDS_PER]Rect,
+	field_tx:      [4 * AGENT_DEF_FIELDS_PER]f32,
 	acp_r:         [AGENT_DEF_ACP_MAX]Rect, // enable switch
 	acp_model_r:   [AGENT_DEF_ACP_MAX]Rect,
 	acp_effort_r:  [AGENT_DEF_ACP_MAX]Rect,
@@ -103,7 +103,7 @@ adui_send_daemon :: proc(
 	send_bin := false,
 	send_env := false,
 ) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","agent":`)
 	json_write_str(&sb, provider_name(p))
@@ -138,7 +138,7 @@ adui_send_daemon :: proc(
 
 @(private = "file")
 adui_send_acp_toggle :: proc(app: ^App_State, acp_id: string, on: bool) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","acp_agent":`)
 	json_write_str(&sb, acp_id)
@@ -150,7 +150,7 @@ adui_send_acp_toggle :: proc(app: ^App_State, acp_id: string, on: bool) {
 
 @(private = "file")
 adui_send_acp_config :: proc(app: ^App_State, acp_id: string, send_model, send_effort: bool) {
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","acp_agent":`)
 	json_write_str(&sb, acp_id)
@@ -321,7 +321,7 @@ adui_diag_text :: proc(d: Agent_Diag, p: Agent_Provider) -> (text: string, dot_c
 agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw: f32, vp: Rect, th: ^Theme, mx, my: f32, is_top: bool, out_ime: ^[4]f32 = nil) -> f32 {
 	u := &g_adui
 	if !u.synced do agent_defaults_ui_sync()
-	for i in 0 ..< 3 {
+	for i in 0 ..< len(AGENT_DEF_PROVS) {
 		u.toggle_r[i], u.check_r[i], u.model_r[i], u.effort_r[i] = {}, {}, {}, {}
 	}
 	for k in 0 ..< len(u.field_r) do u.field_r[k] = {}
@@ -349,7 +349,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 
 		// Provider header row: logo + name + enable/disable switch
 		logo := model_logo_for_provider(p)
-		if logo >= 0 do draw_agent_logo(dl, logo, px + 7, cy + 11, 13.5, agent_logo_tint(logo, th))
+		if logo != .None do draw_agent_logo(dl, logo, px + 7, cy + 11, 13.5, agent_logo_tint(logo, th))
 		draw_text_ellipsized(dl, agent_provider_label(p), px + 23, Rect{px + 23, cy, pw - 70, 22}, pw - 70, 13.5, enabled ? th.text : th.text_muted, .Medium)
 
 		sw_r := Rect{px + pw - 34.0, cy + 1.0, 34.0, 20.0}
@@ -457,7 +457,7 @@ agent_defaults_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, px, y0, pw
 				cy += 14
 			}
 			on := agent_defaults_acp_enabled(m.id)
-			if m.logo_id >= 0 do draw_agent_logo(dl, m.logo_id, px + 7, cy + 11, 13.5, agent_logo_tint(m.logo_id, th))
+			if m.logo_id != .None do draw_agent_logo(dl, m.logo_id, px + 7, cy + 11, 13.5, agent_logo_tint(m.logo_id, th))
 			draw_text_ellipsized(dl, m.label, px + 23, Rect{px + 23, cy, pw - 70, 22}, pw - 70, 13.5, on ? th.text : th.text_muted, .Medium)
 			sw_r := Rect{px + pw - 34.0, cy + 1.0, 34.0, 20.0}
 			draw_settings_switch(dl, sw_r, on, live_rows && rect_contains(sw_r, mx, my), th)
@@ -733,12 +733,17 @@ agent_defaults_settings_key :: proc(app: ^App_State, ev: Event) -> bool {
 	}
 	f := &u.fields[u.focus_slot]
 	before := strings.clone(field_str(f), context.temp_allocator)
-	if field_handle_event(f, ev) {
-		after := field_str(f)
-		if after != before do adui_commit_field(app, u.focus_slot, after)
-		return true
+	h := field_history_for(f)
+	field_history_sync(h, app.elapsed_sec)
+	// ⌘X/⌘C/⌘V/⌘A/⌘Z: edit_dispatch never edits under an overlay, so the page applies them itself.
+	if cmd := edit_cmd_from_key(ev.key, ev.mods); cmd != .None {
+		_, _ = edit_field_apply(f, cmd, false, h, app.elapsed_sec)
+	} else if !field_handle_event(f, ev) {
+		return false
 	}
-	return false
+	after := field_str(f)
+	if after != before do adui_commit_field(app, u.focus_slot, after)
+	return true
 }
 
 agent_defaults_settings_text :: proc(app: ^App_State, ev: Event) -> bool {
@@ -747,6 +752,7 @@ agent_defaults_settings_text :: proc(app: ^App_State, ev: Event) -> bool {
 	if u.focus_slot < 0 || u.focus_slot >= len(u.fields) do return false
 	f := &u.fields[u.focus_slot]
 	before := strings.clone(field_str(f), context.temp_allocator)
+	if ev.kind == .Text do field_history_sync(field_history_for(f), app.elapsed_sec)
 	if field_handle_event(f, ev) {
 		after := field_str(f)
 		if after != before do adui_commit_field(app, u.focus_slot, after)

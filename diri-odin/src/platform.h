@@ -39,8 +39,9 @@ enum {
 
 /* .phase on DIRI_EV_KEY_DOWN; DIRI_EV_TEXT carries only DIRI_KEY_PHASE_REPEAT. 0: a key with no release to come (a menu item clicked, a synthetic key). */
 enum {
-    DIRI_KEY_PHASE_HELD = 1,   /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
-    DIRI_KEY_PHASE_REPEAT = 2, /* the key repeating while held */
+    DIRI_KEY_PHASE_HELD = 1,        /* a real key press: a DIRI_EV_KEY_UP follows when it is let go */
+    DIRI_KEY_PHASE_REPEAT = 2,      /* the key repeating while held */
+    DIRI_KEY_PHASE_MOD_RELEASE = 4, /* a modifier key (Ctrl) was released; key = DIRI_KEY_UNKNOWN */
 };
 
 enum {
@@ -96,6 +97,7 @@ enum {
     DIRI_KEY_S = 50,
     DIRI_KEY_MENU_WELCOME = 44, // Help › Welcome to Diri (menu only, no physical key)
     DIRI_KEY_MENU_WHATS_NEW = 51, // Help › What's New (menu only, no physical key)
+    DIRI_KEY_PERIOD = 52,
 };
 
 typedef struct {
@@ -203,6 +205,9 @@ bool diri_os_headless_take_timer(void);
 void diri_os_headless_live_counts(int32_t *out_wakes4, int32_t *out_loop_wakes);
 void diri_os_proc_usage(double *out_cpu_ms, uint64_t *out_idle_wakeups, uint64_t *out_interrupt_wakeups);
 float diri_os_footprint_mb(void);      // phys_footprint of this process (bench)
+void diri_os_mem_pressure_start(void); // macOS DISPATCH_SOURCE_TYPE_MEMORYPRESSURE listener
+int32_t diri_os_mem_pressure_poll(uint32_t *out_seq); // 0=normal, 1=warn, 2=critical (atomic)
+uint64_t diri_os_proc_tree_rss_bytes(const int32_t *root_pids, int32_t count, uint64_t *out_rss_bytes);
 double diri_os_uptime_ms(void);         // ms since the platform constructor ran (bench)
 void *diri_vm_alloc(size_t size);       // zero-filled anonymous pages (bg_temp.odin)
 void diri_vm_free(void *p, size_t size);     // hand freed-but-cached malloc pages back to the OS
@@ -318,11 +323,15 @@ int32_t diri_os_widths_load(const char *path);
 bool diri_os_widths_save(const char *path, int32_t min_new);
 void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn frame_fn);
 // font_style: 0=UI Regular, 1=UI Medium, 2=UI Semibold, 3=Mono Tabular, ..., 10=Terminal
+// origin_x: where the text will be drawn (points). Glyph x comes back relative to it, with the
+// subpixel phase taken from the absolute position, so a glyph lands on the same pixel however
+// its line is split into differently coloured runs.
 int32_t diri_os_shape_text(
     const char *utf8,
     int32_t utf8_len,
     float size_pt,
     int32_t font_style,
+    float origin_x,
     DiriShapedGlyph *out_glyphs,
     int32_t max_glyphs,
     float *out_width
@@ -348,6 +357,7 @@ void diri_os_set_ui_zoom(float zoom);
 void diri_os_menu_set_key(int32_t key, uint32_t mods, const char *equiv, uint32_t equiv_mods, bool as_made);
 float diri_os_get_ui_zoom(void);
 float diri_os_pixel_scale(void); // device pixels per logical point, zoom included
+uint32_t diri_os_atlas_gen(void); // bumps whenever the glyph atlas is reset
 float diri_os_first_frame_ms(void);
 void diri_os_begin_titlebar_drag(void);
 /* The window's own buttons, where the app draws them (window_chrome.odin). macOS draws its own. */
@@ -491,6 +501,37 @@ int32_t diri_os_zoom_image(const char *path, float *out_w, float *out_h);
 // puts frame `idx` in the place diri_os_image_slot gave the file; returns the frame there now.
 int32_t diri_os_image_frames(const char *path, float *out_delays_ms, int32_t cap);
 int32_t diri_os_image_show_frame(const char *path, int32_t idx);
+int32_t diri_os_image_update_rgba(
+    const char *key,
+    const uint8_t *rgba,
+    int32_t w,
+    int32_t h,
+    float *out_u0,
+    float *out_v0,
+    float *out_u1,
+    float *out_v1
+);
+
+// Native Phone pane bridge (src/phone_pane_bridge.m)
+int32_t diri_os_phone_list_windows(uint8_t *out_json, int32_t cap);
+int32_t diri_os_phone_capture_window(
+    uint32_t wid, float crop_x, float crop_y, float crop_w, float crop_h,
+    uint8_t *out_rgba, int32_t max_bytes, int32_t *out_w, int32_t *out_h,
+    uint64_t prev_hash, uint64_t *out_hash
+);
+int32_t diri_os_phone_decode_bytes(
+    const uint8_t *bytes, int32_t byte_len,
+    uint8_t *out_rgba, int32_t max_bytes, int32_t *out_w, int32_t *out_h,
+    uint64_t prev_hash, uint64_t *out_hash
+);
+bool diri_os_phone_save_crop_png(
+    const uint8_t *rgba, int32_t w, int32_t h,
+    float nx, float ny, float nw, float nh, const char *out_path
+);
+bool diri_os_phone_post_click(uint32_t wid, float wx_norm, float wy_norm);
+bool diri_os_phone_post_swipe(uint32_t wid, float x0_norm, float y0_norm, float x1_norm, float y1_norm, int32_t duration_ms);
+bool diri_os_phone_post_text(uint32_t wid, const char *utf8);
+bool diri_os_phone_post_shortcut(uint32_t wid, uint16_t keycode, uint32_t mod_flags);
 
 // Hardware-decoded AVPlayer video playback bridge (src/video_bridge.m)
 bool    diri_os_video_open(const char *path);
@@ -498,6 +539,7 @@ void    diri_os_video_close(void);
 void    diri_os_video_set_playing(bool playing);
 void    diri_os_video_seek_ms(double ms);
 void    diri_os_video_set_rate(float rate);
+void    diri_os_video_set_muted(bool muted);
 bool    diri_os_video_poll(double *out_time_ms, double *out_dur_ms, float *out_w, float *out_h, bool *out_playing);
 void    diri_os_reveal_in_finder(const char *path);
 

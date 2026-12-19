@@ -162,7 +162,7 @@ test_codex_server_full_turn_approvals_and_resume :: proc(t: ^testing.T) {
 	msg := &th.messages[1]
 	testing.expect_value(t, th.last_error, "")
 	testing.expect(t, !th.running)
-	testing.expect_value(t, th.last_provider, "codex")
+	testing.expect_value(t, th.last_provider, Agent_Provider.Codex)
 	testing.expect_value(t, th.codex_sid, "thr-1")
 	testing.expect_value(t, msg.text, "Done.")
 	testing.expect_value(t, msg.worked_secs, 4)
@@ -275,7 +275,7 @@ test_codex_server_resume_exec_id_and_fallback :: proc(t: ^testing.T) {
 	defer cxt_cleanup(&d)
 	th := &d.state.threads[0]
 	th.codex_sid = strings.clone("exec-0001")
-	th.last_provider = strings.clone("codex")
+	th.last_provider = .Codex
 	append(&th.messages, Store_Message{from_user = true, text = strings.clone("What is 2+2?")})
 	append(&th.messages, Store_Message{model_id = strings.clone("codex"), text = strings.clone("4")})
 	cxt_turn(t, &d, dir, "times three")
@@ -398,6 +398,11 @@ test_codex_server_skill_command :: proc(t: ^testing.T) {
 	cxt_turn(t, &d, dir, "/nope src")
 	testing.expect(t, cxt_pump(&d, nil), "second turn ends")
 	testing.expect_value(t, d.state.threads[0].messages[3].text, "Got: /nope src") // not a skill: plain text
+	cxt_turn(t, &d, dir, "/pstack:poteto-mode check stack")
+	testing.expect(t, cxt_pump(&d, nil), "plugin skill turn ends")
+	testing.expect_value(t, d.state.threads[0].messages[5].text, "Got: /pstack:poteto-mode check stack +skill:pstack:poteto-mode")
+	wire2 := cxt_read(log)
+	testing.expect(t, strings.contains(wire2, fmt.tprintf(`{{"type":"skill","name":"pstack:poteto-mode","path":"%s/.codex/plugins/cache/pstack-claude/pstack/1.0.0/skills/poteto-mode/SKILL.md"}}`, dir)), wire2)
 }
 
 @(test)
@@ -410,7 +415,7 @@ test_codex_prompt_suggestion :: proc(t: ^testing.T) {
 	d: Daemon
 	cxt_daemon(&d, dir, .Auto_Edit)
 	defer cxt_cleanup(&d)
-	c := Daemon_Client{fd = -1}
+	c: Daemon_Client
 	peer := ac_connect(&c)
 	if !testing.expect(t, peer >= 0) do return
 	defer daemon_client_destroy(&c)

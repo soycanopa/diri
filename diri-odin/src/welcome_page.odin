@@ -256,7 +256,8 @@ wl_draw_page :: proc(dl: ^Draw_List, th: ^Theme, w, h: f32) -> bool {
 	// Done, always in reach (on the last chapter Continue is Done).
 	if wl.section == .More do return anim
 	dw := measure_text(wl_t(.Done), 13) + 32
-	dr := Rect{w - 24 - dw, 14, dw, 30}
+	// Left of the Windows and Linux window buttons: under them a click closes or maximizes the window.
+	dr := Rect{w - 24 - chrome_right_lane() - dw, 14, dw, 30}
 	wl_hit_add(WL_ID_DONE, dr)
 	draw_ff_button(dl, dr, wl_t(.Done), .Ghost, th, .Default, wl.hover_id == WL_ID_DONE, wl.pressed == WL_ID_DONE, false, wl_pressed_scale(WL_ID_DONE))
 	return anim
@@ -476,6 +477,17 @@ wl_import_row :: proc(c: ^Wl_Ctx, src: Wl_Source, y: f32) -> f32 {
 	case .Herdr:
 		title = wl_t(.Src_Herdr)
 		count = fmt.tprintf(wl_t(.Count_Panes), len(p.herdr))
+	case .Rex:
+		title = wl_t(.Src_Rex)
+		if p.rex_sessions > 0 {
+			if wl_counts_swapped(.Rex_Detail) {
+				count = fmt.tprintf(wl_t(.Rex_Detail), p.rex_sessions, len(p.rex))
+			} else {
+				count = fmt.tprintf(wl_t(.Rex_Detail), len(p.rex), p.rex_sessions)
+			}
+		} else {
+			count = fmt.tprintf(wl_t(.Count_Panes), len(p.rex))
+		}
 	}
 	count = wl_singular_ones(count)
 	on := wl.choices.import_on[src]

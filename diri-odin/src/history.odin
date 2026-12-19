@@ -227,6 +227,7 @@ history_provider_agent :: proc(p: Agent_Provider) -> Tui_Agent_Kind {
 	case .Claude: return .Claude
 	case .Codex:  return .Codex
 	case .Antigravity: return .Antigravity
+	case .Grok:   return .Grok
 	case .Acp:    return .Generic
 	}
 	return .Claude
@@ -246,10 +247,14 @@ history_thread_agent :: proc(th: ^Store_Thread) -> Tui_Agent_Kind {
 		if ag, ok := history_acp_agent_kind(th.model_id); ok do return ag
 		return .Generic
 	}
-	switch th.last_provider {
-	case "claude": return .Claude
-	case "codex":  return .Codex
-	case "gemini": return .Antigravity
+	if p, answered := th.last_provider.?; answered {
+		switch p {
+		case .Claude: return .Claude
+		case .Codex:  return .Codex
+		case .Antigravity: return .Antigravity
+		case .Grok:   return .Grok
+		case .Acp: // which agent is in its model
+		}
 	}
 	if len(th.model_id) > 0 do return history_provider_agent(model_spec_by_id(th.model_id).provider)
 	return .Shell
@@ -270,8 +275,9 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 		sid := th.claude_sid
 		if r.agent == .Codex && len(th.codex_sid) > 0 do sid = th.codex_sid
 		if r.agent == .Antigravity && len(th.gemini_sid) > 0 do sid = th.gemini_sid
+		if (r.agent == .Grok || r.agent == .Cursor) && len(th.grok_sid) > 0 do sid = th.grok_sid
 		if len(th.acp_sid) > 0 && (r.agent == .OpenCode || r.agent == .Generic || strings.has_prefix(th.model_id, ACP_MODEL_PREFIX)) do sid = th.acp_sid
-		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : (len(th.gemini_sid) > 0 ? th.gemini_sid : th.acp_sid)
+		if len(sid) == 0 do sid = len(th.codex_sid) > 0 ? th.codex_sid : (len(th.gemini_sid) > 0 ? th.gemini_sid : (len(th.grok_sid) > 0 ? th.grok_sid : th.acp_sid))
 		r.sid = strings.clone(sid, allocator)
 		first := ""
 		for &m in th.messages[min(th.blank, len(th.messages)):] {
@@ -292,20 +298,20 @@ history_collect_diri_rows :: proc(app: ^App_State, out: ^[dynamic]Hist_Row, allo
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind != .Terminal do continue
-		if a.term_agent == .Shell && a.term_resume_len == 0 do continue
-		if a.dup_hidden do continue // dup_resume.odin
+		if row_kind(a) != .Terminal do continue
+		if row_term_agent(a) == .Shell && len(row_resume_id(a)) == 0 do continue
+		if row_dup_hidden(a) do continue // dup_resume.odin
 		r: Hist_Row
 		r.kind = .Diri_Terminal
 		r.origin = .Tui
-		r.agent = a.term_agent
+		r.agent = row_term_agent(a)
 		r.archived = a.archived
 		r.ts = a.sort_ts
 		r.key = strings.clone(agent_id(a), allocator)
-		r.sid = strings.clone(string(a.term_resume_buf[:a.term_resume_len]), allocator)
+		r.sid = strings.clone(row_resume_id(a), allocator)
 		r.title = strings.clone(agent_title(a, app.locale), allocator)
-		r.cwd = strings.clone(string(a.term_cwd_buf[:a.term_cwd_len]), allocator)
-		r.project = a.term_group_path_len > 0 ? strings.clone(string(a.term_group_path_buf[:a.term_group_path_len]), allocator) : r.cwd
+		r.cwd = strings.clone(row_cwd(a), allocator)
+		r.project = a.project_path_len > 0 ? strings.clone(string(a.project_path_buf[:a.project_path_len]), allocator) : r.cwd
 		append(out, r)
 	}
 }

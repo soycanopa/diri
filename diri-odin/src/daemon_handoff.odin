@@ -311,6 +311,7 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 
 	// Parse every complete line now so the new daemon starts from a line boundary.
 	for &j in d.jobs do daemon_drain_job_pipes(d, &j)
+	turn_resume_mark_all_update(d) // turn_resume.odin: planned update restart
 	daemon_save_state(d)
 	daemon_out_drain_before_exec(d) // daemon_out.odin; leftovers travel as "tx"
 	dterm_handoff_park() // dterm_daemon.odin: the terminal thread saves and stops (unparked if exec fails)
@@ -358,6 +359,8 @@ daemon_handoff_exec :: proc(d: ^Daemon, exe: string, force := false) -> (err: st
 	errno := diri_exec_argv(argv[0], raw_data(argv))
 
 	// Still here: exec failed. Undo and keep serving.
+	for &e in d.turn_resume.entries do e.reason = .Running
+	if len(d.turn_resume.entries) > 0 do _ = turn_resume_journal_save(d.turn_resume.journal_path, d.turn_resume.entries[:])
 	for fd in fds do diri_fd_set_cloexec(fd, 1)
 	dterm_handoff_unpark()
 	diri_unlink_file(cpath)
@@ -374,17 +377,6 @@ handoff_adopt_fd :: proc(fd: int) -> i32 {
 	if diri_fd_valid(f) == 0 do return -1
 	diri_fd_set_cloexec(f, 1)
 	return f
-}
-
-@(private = "file")
-provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
-	switch s {
-	case "claude": return .Claude, true
-	case "codex":  return .Codex, true
-	case "gemini": return .Antigravity, true
-	case "acp":    return .Acp, true
-	}
-	return .Claude, false
 }
 
 // Adopts the run table in `data`. Returns how many agents were adopted.
@@ -538,6 +530,7 @@ daemon_handoff_resume :: proc(d: ^Daemon) {
 		}
 		diri_unlink_file(strings.clone_to_cstring(path, context.temp_allocator))
 	}
+	daemon_handoff_sweep_files(d)
 	for &th in d.state.threads {
 		ji := daemon_find_job(d, th.id)
 		th.running = ji >= 0 && live_main_busy(&d.jobs[ji]) // live_turns.odin: not while only its background work runs
@@ -553,6 +546,26 @@ daemon_handoff_resume :: proc(d: ^Daemon) {
 			daemon_send_line(c.fd, eev)
 			daemon_send_line(c.fd, up)
 		}
+	}
+}
+
+// Handoff files an exec never read: the Mac restarted, or memory pressure ended the new image,
+// mid-update. state.json was saved before each was written, so they only hold a run table whose
+// processes are gone, often tens of MB each. Runs with daemon_run's lock held: no other daemon
+// is writing one.
+daemon_handoff_sweep_files :: proc(d: ^Daemon) {
+	base := len(d.state_path) > 0 ? d.state_path : d.sock_path
+	slash := strings.last_index_byte(base, '/')
+	if slash <= 0 do return
+	dir, prefix := base[:slash], fmt.tprintf("%s.handoff-", base[slash + 1:])
+	fis, err := os.read_directory_by_path(dir, -1, context.temp_allocator)
+	if err != nil do return
+	for fi in fis {
+		if !strings.has_prefix(fi.name, prefix) || !strings.has_suffix(fi.name, ".json") do continue
+		full := fmt.tprintf("%s/%s", dir, fi.name)
+		if full == g_daemon_resume_handoff do continue
+		diri_unlink_file(strings.clone_to_cstring(full, context.temp_allocator))
+		dlog("removed %s, left by an update that didn't finish", fi.name)
 	}
 }
 
@@ -603,6 +616,8 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		json_write_str(&sb, err)
 		strings.write_byte(&sb, '}')
 		daemon_send_line(client_fd, strings.to_string(sb))
+	case "ping": // daemon_watchdog.odin: the app checks this loop still runs
+		daemon_send_line(client_fd, daemon_pong_line())
 	case "hello":
 		// A newer app installed at the same path as this daemon's binary: that file is now the
 		// newer build, so switch to it. Apps run from elsewhere (dev builds) never trigger this.
@@ -610,7 +625,7 @@ daemon_handoff_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: js
 		exe := json_obj_str(obj, "exe", "")
 		if ci := daemon_client_index(d, client_fd); ci >= 0 do d.clients[ci].is_app = true
 		mcpx_asks_send(client_fd) // mcpx_ask.odin: questions waiting for the person
-		if len(build) > 0 && build != d.build_id && len(exe) > 0 && exe == d.exe_path {
+		if len(build) > 0 && build != d.build_id && len(exe) > 0 && (exe == d.exe_path || daemon_newer_install(exe, d.exe_path)) {
 			if err, _ := daemon_handoff_exec(d, exe); len(err) > 0 {
 				dlog("automatic upgrade failed: %s", err)
 			}
@@ -958,20 +973,32 @@ daemon_cli_main :: proc(is_stop: bool, sock, state, log: string) -> int {
 	return daemon_cli_status(sock)
 }
 
-// App lost the daemon (crash, or an old daemon replaced by --daemon-upgrade): reconnect, and
-// start a daemon if none answers. An upgrade by exec never gets here: the socket stays open.
+// App has no daemon (it crashed, was replaced by --daemon-upgrade, or wasn't up yet when the app
+// opened): keep looking, and start one if none answers. An upgrade by exec never gets here: the socket stays open.
 g_reconnect_last_ms: i64
-g_daemon_was_connected: bool // headless renders (perf replay, probes) never connect, so never spawn
+g_daemon_spawned_ms: i64 // when this app last started one
+
+// A busy Mac (just after a restart, say) can take many seconds to bring up a daemon that was asked
+// for. Until then only look for it: starting more would slow it further.
+DAEMON_SPAWN_GRACE_MS :: 20_000
+
+daemon_spawn_due :: proc(now_ms, spawned_ms: i64) -> bool {
+	return spawned_ms == 0 || now_ms < spawned_ms || now_ms - spawned_ms >= DAEMON_SPAWN_GRACE_MS
+}
+
+// Whether the tick below should look for the daemon now.
+daemon_reconnect_due :: proc(expected, connected, busy: bool, now_ms, last_ms: i64) -> bool {
+	return expected && !connected && !busy && now_ms - last_ms >= 2000
+}
 
 daemon_reconnect_tick :: proc() {
-	if g_app.client.connected {
-		g_daemon_was_connected = true
+	if daemon_client_connected(&g_app.client) {
+		g_app.client.expected = true
 		return
 	}
-	if !g_daemon_was_connected || len(g_app.client.sock_path) == 0 do return
-	if g_daemon_needs_spawn || g_bg_daemon_in_flight do return
+	if len(g_app.client.sock_path) == 0 do return
 	now := time.to_unix_nanoseconds(time.now()) / 1_000_000
-	if now - g_reconnect_last_ms < 2000 do return
+	if !daemon_reconnect_due(g_app.client.expected, false, g_daemon_needs_spawn || g_bg_daemon_in_flight, now, g_reconnect_last_ms) do return
 	g_reconnect_last_ms = now
 	g_bg_daemon_in_flight = true
 	diri_os_dispatch_async_bg(bg_daemon_reconnect_work, bg_daemon_spawn_done, nil)
@@ -989,6 +1016,7 @@ bg_daemon_reconnect_work :: proc "c" (p: rawptr) {
 		}
 		diri_sleep_ms(100)
 	}
+	if !daemon_spawn_due(time.to_unix_nanoseconds(time.now()) / 1_000_000, g_daemon_spawned_ms) do return
 	bg_daemon_spawn_work(rawptr(uintptr(1))) // connects or respawns ("app-reconnect"), then sets g_bg_daemon_fd
 }
 
@@ -1000,6 +1028,36 @@ handoff_test_script :: proc(path, body: string) -> bool {
 		_ = os.write_entire_file(path, transmute([]u8)body)
 	}
 	return os.chmod(path, os.Permissions_Default_File | {.Execute_User}) == nil
+}
+
+// The Windows installer puts each version in its own folder (`<root>\versions\2.0.10\diri-odin.exe`),
+// so after an update the app's path never equals the daemon's and the old daemon served on forever
+// (a 2.0.7 daemon under a 2.0.10 app). The same root and file name with a newer version folder is
+// the same install, updated. An older app (run from an old folder by hand) never downgrades it.
+daemon_newer_install :: proc(app_exe, daemon_exe: string) -> bool {
+	split :: proc(p: string) -> (root, ver, name: string, ok: bool) {
+		s, _ := strings.replace_all(p, "\\", "/", context.temp_allocator)
+		parts := strings.split(s, "/", context.temp_allocator)
+		if len(parts) < 4 || !strings.equal_fold(parts[len(parts) - 3], "versions") do return
+		ver = parts[len(parts) - 2]
+		if len(ver) == 0 || ver[0] < '0' || ver[0] > '9' do return
+		return strings.join(parts[:len(parts) - 3], "/", context.temp_allocator), ver, parts[len(parts) - 1], true
+	}
+	ar, av, an, aok := split(app_exe)
+	dr, dv, dn, dok := split(daemon_exe)
+	if !aok || !dok || !strings.equal_fold(ar, dr) || !strings.equal_fold(an, dn) do return false
+	return wn_version_less(dv, av) // whats_new.odin: "2.0.10" > "2.0.9"
+}
+
+@(test)
+test_daemon_newer_install :: proc(t: ^testing.T) {
+	root :: `C:\Users\u\AppData\Local\Programs\Diri\versions`
+	testing.expect(t, daemon_newer_install(root + `\2.0.10\diri-odin.exe`, "C:/Users/u/AppData/Local/Programs/Diri/versions/2.0.7/diri-odin.exe"), "an update is the same install")
+	testing.expect(t, !daemon_newer_install(root + `\2.0.7\diri-odin.exe`, root + `\2.0.10\diri-odin.exe`), "an older app never downgrades")
+	testing.expect(t, !daemon_newer_install(root + `\2.0.10\diri-odin.exe`, root + `\2.0.10\diri-odin.exe`), "same version is not newer")
+	testing.expect(t, !daemon_newer_install(`D:\dev\versions\2.0.10\diri-odin.exe`, root + `\2.0.7\diri-odin.exe`), "another root is another install")
+	testing.expect(t, !daemon_newer_install(`C:\build\windows\diri-odin.exe`, root + `\2.0.7\diri-odin.exe`), "a dev build never takes over")
+	testing.expect(t, !daemon_newer_install(root + `\beta\diri-odin.exe`, root + `\2.0.7\diri-odin.exe`), "a folder that isn't a version")
 }
 
 @(test)

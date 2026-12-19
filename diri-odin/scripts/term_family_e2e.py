@@ -39,9 +39,13 @@ def mcp(tool, a):
     for i, x in enumerate(args):
         if x == "--mcp-config":
             c = json.load(open(args[i + 1])) if os.path.exists(args[i + 1]) else json.loads(args[i + 1])
-            for k, v in c["mcpServers"].items():
-                if "--mcp" in v.get("args", []) or "mcp" in " ".join(v.get("args", [])): cfg = cfg or v
+            cfg = cfg or c["mcpServers"].get("diri")  # not the other servers Diri passes
     if not cfg: return {"error": "no diri mcp"}
+    if cfg.get("url"):  # chats: the daemon's own endpoint
+        import urllib.request
+        body = json.dumps({"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {"name": tool, "arguments": a}}).encode()
+        req = urllib.request.Request(cfg["url"], body, {"Content-Type": "application/json", "Accept": "application/json, text/event-stream", **cfg.get("headers", {})})
+        return json.load(urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req, timeout=60))
     p = subprocess.Popen([cfg["command"], *cfg["args"]], env=dict(os.environ, **cfg.get("env", {})),
                          stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     def rpc(i, m, pr):
@@ -68,6 +72,10 @@ if chat:
     out({"type": "system", "subtype": "init", "session_id": "sess-" + str(os.getpid())})
     m = re.search(r"REPORT-(\w+)", text)
     if m: run_mcp("report-" + m.group(1), "diri_report_to_parent", {"summary": "report " + m.group(1), "status": "done"})
+    m = re.search(r"SUBMIT-(\w+)", text)
+    if m:
+        run_mcp("bad-" + m.group(1), "diri_submit_result", {"result": {"word": 3}})
+        run_mcp("good-" + m.group(1), "diri_submit_result", {"result": {"word": m.group(1)}})
     m = re.search(r"LIMIT-(\w+)", text)
     paused = os.path.join(D, "paused")
     if m:
@@ -165,6 +173,7 @@ class Env(dterm_e2e.Env):
         for k in list(self.env):
             if k.startswith(("DIRI_SESSION", "DIRIJOR_", "DIRI_SOCKET", "CLAUDE")):
                 self.env.pop(k)
+        self.env["PATH"] = os.path.dirname(p) + ":/usr/bin:/bin:/usr/sbin:/sbin"  # never the real claude
         json.dump({"version": 1, "groups": [{"name": "w", "path": self.work}], "threads": []}, open(self.state, "w"))
         self.client = None
 
@@ -662,6 +671,41 @@ def run_trust(env):
     assert env.term(r["session_id"])["running"]
 
 
+def run_keys(env):
+    """An agent looking after another one answers its permission prompt: a message would only wait
+    behind the prompt, so it presses the key. A message sent by mistake can be taken back."""
+    env.start(env.bins[1])
+    env.app()
+    a = open_term(env, A)
+    me = "t-looking-after"
+    a.type("ASK\r")
+    env.wait(lambda: env.term(A)["status"] == "needs_input", "the permission prompt")
+    r = env.outside("diri_send_message", {"session_id": A, "prompt": "1"}, session=me)
+    assert r["delivery"] == "queued" and "diri_send_keys" in r["note"] and "unqueue" in r["note"], r
+    u = env.outside("diri_send_message", {"session_id": A, "unqueue": True}, session=me)
+    assert u["removed"] == 1 and u["typed_already"] == 0, u
+    assert env.outside("diri_send_message", {"session_id": A, "unqueue": True}, session="someone-else")["removed"] == 0
+    # Arrows follow the program's cursor-key mode; this one is in normal mode.
+    k = env.outside("diri_send_keys", {"session_id": A, "keys": ["down", "enter"]}, session=me)
+    assert k["ok"] and k["pressed"] == 2, k
+    env.wait(lambda: os.path.exists(os.path.join(env.fake, "ask-keys")) and len(open(os.path.join(env.fake, "ask-keys")).read().split()) >= 4, "keys at the prompt")
+    assert [json.loads(x) for x in open(os.path.join(env.fake, "ask-keys")).read().split()] == ["\u001b", "[", "B", "\r"]
+    env.outside("diri_send_keys", {"session_id": A, "keys": ["1"]}, session=me)
+    env.wait(lambda: env.term(A)["status"] != "needs_input", "the prompt answered")
+    settle(env, A)
+    time.sleep(1.5)
+    assert not any(m.endswith("\n\n1") for m in env.got(A)), "the taken-back message was never typed: %r" % env.got(A)
+    # Typed text and Return: a prompt that wants words.
+    env.outside("diri_send_keys", {"session_id": A, "keys": ["SAY hi", "enter"]}, session=me)
+    env.wait(lambda: "SAY hi" in env.got(A), "text then Return")
+    # What it refuses.
+    for args, why in (({"session_id": A, "keys": ["\x1b[A"]}, "control character"),
+                      ({"session_id": A, "keys": []}, "keys"),
+                      ({"session_id": "t-a-chat", "keys": ["enter"]}, "diri_send_message")):
+        assert why in env.outside("diri_send_keys", args, session=me, expect_error=True), args
+    assert "calling session" in env.outside("diri_send_keys", {"session_id": A, "keys": ["enter"]}, session=A, expect_error=True)
+
+
 def run_waits(env):
     """A waiting call doesn't hold up the others; a cancelled one ends."""
     env.start(env.bins[1])
@@ -690,7 +734,50 @@ def run_waits(env):
     s.p.wait(5)
 
 
-SCENARIOS = {"trust": run_trust, "waits": run_waits, "migrated": run_migrated, "family": run_family, "origin": run_origin, "hold": run_hold, "parents": run_parents, "fallback": run_fallback, "activity": run_activity}
+def run_results(env):
+    """Typed results: asked for, refused, fixed, waited for and relayed; and waiting for the first of several."""
+    env.start(env.bins[1])
+    env.app()
+    open_term(env, A)
+    call = lambda tool, a, **k: env.outside(tool, a, session=A, **k)
+    schema = {"type": "object", "required": ["word"], "properties": {"word": {"type": "string"}}, "additionalProperties": False}
+    e = call("diri_open_session", {"prompt": "x", "result_schema": {"type": "string", "pattern": "a"}}, expect_error=True)
+    assert "pattern" in e, e
+    e = call("diri_open_session", {"kind": "claude", "prompt": "x", "result_schema": schema}, expect_error=True)
+    assert "chats" in e, e
+
+    opened = call("diri_open_sessions", {"result_schema": schema, "sessions": [
+        {"prompt": "HOLD-slow SUBMIT-slow SAY-slow"}, {"prompt": "SUBMIT-quick SAY-quick"}, {"prompt": "HOLD-lazy SAY-lazy"}]})["sessions"]
+    slow, quick, lazy = [s["session_id"] for s in opened]
+    term = call("diri_open_session", {"kind": "claude", "prompt": "WORK 600"})["session_id"]
+    w = call("diri_wait_for_session", {"session_ids": [slow, quick, lazy, term], "timeout_s": 20})
+    assert [f["session_id"] for f in w["finished"]] == [quick] and w["remaining"] == [slow, lazy, term], w
+    assert w["finished"][0]["result"] == {"word": "quick"} and "chat says quick" in w["finished"][0]["response"], w
+    bad = json.load(open(os.path.join(env.fake, "reply-bad-quick.json")))["result"]
+    assert bad["isError"] and 'result.word must be "string", got integer' in bad["content"][0]["text"], bad
+
+    open(os.path.join(env.fake, "go-lazy"), "w").close()
+    w = call("diri_wait_for_session", {"session_ids": w["remaining"], "timeout_s": 20})
+    assert [f["session_id"] for f in w["finished"]] == [lazy] and "without submitting" in w["finished"][0]["result_error"], w
+    w = call("diri_wait_for_session", {"session_ids": w["remaining"], "timeout_s": 1})
+    assert w["timed_out"] and not w["finished"] and w["remaining"] == [slow, term], w
+
+    # Nobody waits for this one: the parent is told, with the result.
+    open(os.path.join(env.fake, "go-slow"), "w").close()
+    env.wait(lambda: any('"word":"slow"' in m and "chat says slow" in m and slow in m for m in env.got(A)), "the result in the parent's terminal")
+    assert call("diri_read_session", {"session_id": slow})["result"] == {"word": "slow"}
+
+    # More work from the parent: the old result doesn't pass for the new one.
+    call("diri_send_message", {"session_id": slow, "prompt": "SAY-again"})
+    env.wait(lambda: any("chat says again" in m and "No result" in m for m in env.got(A)), "no result for the second task")
+    assert "result" not in call("diri_read_session", {"session_id": slow})
+
+    call("diri_close_session", {"session_id": term, "force": True})
+    w = call("diri_wait_for_session", {"session_ids": [term], "timeout_s": 20})
+    assert w["finished"][0]["error"], w
+
+
+SCENARIOS = {"results": run_results, "keys": run_keys, "trust": run_trust, "waits": run_waits, "migrated": run_migrated, "family": run_family, "origin": run_origin, "hold": run_hold, "parents": run_parents, "fallback": run_fallback, "activity": run_activity}
 
 
 def main():

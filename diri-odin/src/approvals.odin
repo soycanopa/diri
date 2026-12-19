@@ -97,7 +97,7 @@ perm_mode_description :: proc(m: Perm_Mode) -> string {
 
 // Does the agent honour this mode as named? (See the table above.)
 perm_mode_supported :: proc(p: Agent_Provider, m: Perm_Mode) -> bool {
-	if m == .Ask do return p == .Claude || p == .Antigravity || p == .Codex // Gemini asks over ACP (gemini_acp.odin), Codex over app-server (codex_server.odin)
+	if m == .Ask do return p == .Claude || p == .Antigravity || p == .Codex || p == .Grok // Antigravity & Grok Build ask over ACP (gemini_acp.odin, grok_build.odin), Codex over app-server (codex_server.odin)
 	if m == .Auto do return p == .Claude
 	return true
 }
@@ -117,6 +117,7 @@ perm_mode_fallback_note :: proc(p: Agent_Provider) -> string {
 	case .Claude: return ""
 	case .Codex:  return "" // asks over app-server (codex_server.odin)
 	case .Antigravity: return "" // asks over ACP (gemini_acp.odin)
+	case .Grok:   return "" // asks over ACP (grok_build.odin)
 	case .Acp:    return "" // ACP agents ask through session/request_permission
 	}
 	return ""
@@ -167,6 +168,7 @@ perm_mode_args :: proc(p: Agent_Provider, m: Perm_Mode) -> []string {
 		case .Auto_Edit:          return PM_AGY_EDIT[:]
 		case .Full, .Auto:        return PM_AGY_FULL[:]
 		}
+	case .Grok: // handled by grok_acp_argv (local ACP) and grok_remote_argv (remote CLI)
 	case .Acp: // no CLI flags: ACP agents ask over the protocol (acp_driver.odin)
 	}
 	return nil
@@ -793,6 +795,24 @@ Approval_Decision :: enum u8 {
 	Gone,
 }
 
+approval_decision_wire :: proc(d: Approval_Decision) -> string {
+	switch d {
+	case .Allow:  return "allow"
+	case .Always: return "always"
+	case .Deny, .Timeout, .Gone: // the last two are the daemon's own, never a person's answer
+	}
+	return "deny"
+}
+
+// Anything that isn't plainly a yes is a no.
+approval_decision_parse :: proc(s: string) -> Approval_Decision {
+	switch s {
+	case "allow":  return .Allow
+	case "always": return .Always
+	}
+	return .Deny
+}
+
 @(private = "file")
 approval_settle_words :: proc(dec: Approval_Decision, note: string) -> (answer: string, to_agent: string, denied: bool) {
 	switch dec {
@@ -884,6 +904,7 @@ approvals_settle :: proc(d: ^Daemon, th: ^Store_Thread, qi: int, dec: Approval_D
 	}
 	tool_approval_destroy(a)
 	ordered_remove(&th.tool_approvals, qi)
+	turn_resume_on_waiting_changed(d, th)
 }
 
 approval_find :: proc(th: ^Store_Thread, id: string) -> int {
@@ -989,6 +1010,7 @@ approvals_daemon_request :: proc(d: ^Daemon, job: ^Daemon_Job, rid, tool, tuid: 
 		msg_idx      = job.msg_idx,
 		created_at   = diri_now_unix(),
 	})
+	turn_resume_on_waiting_changed(d, th)
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
 }
@@ -1039,11 +1061,7 @@ approvals_daemon_handle_op :: proc(d: ^Daemon, op: string, obj: json.Object) -> 
 		th := &d.state.threads[tidx]
 		qi := approval_find(th, json_obj_str(obj, "id", ""))
 		if qi < 0 do return true // already settled
-		dec := Approval_Decision.Deny
-		switch json_obj_str(obj, "decision", "") {
-		case "allow":  dec = .Allow
-		case "always": dec = .Always
-		}
+		dec := approval_decision_parse(json_obj_str(obj, "decision", ""))
 		if dec == .Always {
 			project := approval_project_for(&d.state, th)
 			input: json.Object
@@ -1165,7 +1183,7 @@ approvals_daemon_tick :: proc(d: ^Daemon, now: i64 = 0) {
 
 // ── App side: client ops ─────────────────────────────────────────────────────
 
-daemon_client_approval_decide :: proc(c: ^Daemon_Client, thread_id, id, decision, note: string) -> bool {
+daemon_client_approval_decide :: proc(c: ^Daemon_Client, thread_id, id: string, decision: Approval_Decision, note: string) -> bool {
 	sb: strings.Builder
 	strings.builder_init(&sb, context.temp_allocator)
 	strings.write_string(&sb, `{"op":"approval_decide","thread_id":`)
@@ -1173,7 +1191,7 @@ daemon_client_approval_decide :: proc(c: ^Daemon_Client, thread_id, id, decision
 	strings.write_string(&sb, `,"id":`)
 	json_write_str(&sb, id)
 	strings.write_string(&sb, `,"decision":`)
-	json_write_str(&sb, decision)
+	json_write_str(&sb, approval_decision_wire(decision))
 	if len(note) > 0 {
 		strings.write_string(&sb, `,"note":`)
 		json_write_str(&sb, note)

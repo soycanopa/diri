@@ -147,13 +147,13 @@ providers_builtin_from_id :: proc(id: string) -> (Agent_Provider, bool) {
 }
 
 @(private = "file")
-providers_provider_meta :: proc(id: string) -> (label: string, logo: i32) {
+providers_provider_meta :: proc(id: string) -> (label: string, logo: Logo_Kind) {
 	if strings.has_prefix(id, ACP_MODEL_PREFIX) {
 		if m, ok := acp_manifest_by_id(strings.trim_prefix(id, ACP_MODEL_PREFIX)); ok do return m.name, m.logo
-		return id, -1
+		return id, .None
 	}
 	if p, ok := providers_builtin_from_id(id); ok do return agent_provider_label(p), model_logo_for_provider(p)
-	return id, -1
+	return id, .None
 }
 
 // The installed ACP agents, one entry per agent (the catalog also holds models inside an agent).
@@ -206,7 +206,7 @@ providers_collect_models :: proc(open_id: string, allocator := context.temp_allo
 @(private = "file")
 providers_send_builtin :: proc(app: ^App_State, p: Agent_Provider, on: bool) {
 	agent_defaults_set_enabled(p, on)
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","agent":`)
 	json_write_str(&sb, provider_name(p))
@@ -219,7 +219,7 @@ providers_send_builtin :: proc(app: ^App_State, p: Agent_Provider, on: bool) {
 @(private = "file")
 providers_send_acp :: proc(app: ^App_State, id: string, on: bool) {
 	agent_defaults_set_acp_enabled(id, on)
-	if !app.client.connected do return
+	if !daemon_client_connected(&app.client) do return
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"op":"agent_defaults_set","acp_agent":`)
 	json_write_str(&sb, id)
@@ -232,7 +232,7 @@ providers_send_acp :: proc(app: ^App_State, id: string, on: bool) {
 @(private = "file")
 providers_draw_row :: proc(
 	dl: ^Draw_List, loc: Locale, px, y, pw: f32, th: ^Theme, live: bool, mx, my: f32,
-	label: string, logo: i32, on: bool,
+	label: string, logo: Logo_Kind, on: bool,
 ) -> (next_y: f32, sw_r, row_r: Rect) {
 	row_h: f32 = on ? 44.0 : 60.0
 	rr := Rect{px, y, pw, row_h}
@@ -240,7 +240,7 @@ providers_draw_row :: proc(
 	hov := live && rect_contains(rr, mx, my)
 	if hov do draw_rect(dl, Rect{rr.x - 8, rr.y + 2, rr.w + 16, rr.h - 4}, th.hover_fill, 8.0)
 
-	if logo >= 0 do draw_agent_logo(dl, logo, px + 8, y + 18, 14.0, agent_logo_tint(logo, th))
+	if logo != .None do draw_agent_logo(dl, logo, px + 8, y + 18, 14.0, agent_logo_tint(logo, th))
 	tx := px + 26
 	text_w := max(0, pw - 94)
 	draw_text_ellipsized(dl, label, tx, Rect{tx, y + 6, text_w, 20}, text_w, 13.5, on ? th.text : th.text_muted, .Regular)
@@ -387,7 +387,7 @@ providers_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane: Rect, th:
 			if i > 0 do draw_rect(dl, Rect{px, y, pw, 1}, th.border)
 			manifest, has := acp_manifest_by_id(strings.trim_prefix(id, ACP_MODEL_PREFIX))
 			label := has ? manifest.name : id
-			logo: i32 = has ? manifest.logo : -1
+			logo: Logo_Kind = has ? manifest.logo : .None
 			on := agent_defaults_acp_enabled(id)
 			next, sw_r, row_r := providers_draw_row(dl, loc, px, y, pw, th, live, mx, my, label, logo, on)
 			u.acp_ids[i] = id
@@ -495,7 +495,7 @@ test_providers_settings_switches_follow_and_hide_picker_rows :: proc(t: ^testing
 	cat := [3]Model_Spec{
 		{id = "claude-opus-5-5", label = "Claude Opus", provider = .Claude},
 		{id = "gpt-5.4", label = "GPT-5.4", provider = .Codex},
-		{id = "acp:grok-build", label = "Grok", provider = .Acp, logo_id = 15},
+		{id = "acp:grok-build", label = "Grok", provider = .Acp, logo_id = .Grok},
 	}
 	testing.expect(t, agent_defaults_enabled(.Codex) && agent_defaults_acp_enabled("acp:grok-build"))
 	app := new(App_State)
@@ -548,7 +548,7 @@ test_providers_model_switches_hide_models_from_picker :: proc(t: ^testing.T) {
 	})
 	cat := [2]Model_Spec{
 		{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude},
-		{id = "acp:grok-pvtest", label = "Grok", provider = .Acp, logo_id = 15},
+		{id = "acp:grok-pvtest", label = "Grok", provider = .Acp, logo_id = .Grok},
 	}
 	app := new(App_State)
 	defer free(app)

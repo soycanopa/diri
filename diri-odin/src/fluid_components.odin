@@ -185,50 +185,6 @@ draw_ff_breadcrumb :: proc(
 	return bc_draw_static(dl, x, y, h, max_w, parent_lbl, current_lbl, th, tier, dimmed)
 }
 
-// Fluid Functionalism CodeBlock: elevated surface + header + interactive Copy pill + monospace body
-measure_ff_code_block :: proc(lines: []string) -> f32 {
-	return 36.0 + f32(len(lines)) * 19.0 + 20.0
-}
-
-draw_ff_code_block :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	lang: string,
-	lines: []string,
-	copied: bool,
-	copy_lbl, copied_lbl: string,
-	th: ^Theme,
-	mx, my: f32,
-	blocked: bool,
-) -> (copy_r: Rect) {
-	draw_surface(dl, r, 2, 12.0, th, 0)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	// Header strip
-	hdr_h: f32 = 34.0
-	draw_rect(dl, Rect{r.x, r.y + hdr_h, r.w, 1}, th.border)
-	draw_text_centered_y(dl, lang, r.x + 14, Rect{r.x, r.y, r.w * 0.5, hdr_h}, 11.5, th.text_muted, .Mono)
-
-	lbl := copied ? copied_lbl : copy_lbl
-	bw := max(58.0, measure_text(lbl, 11.5, .Regular) + 28.0)
-	copy_r = Rect{r.x + r.w - bw - 8, r.y + 5, bw, 24}
-	c_hov := !blocked && rect_contains(copy_r, mx, my)
-	if c_hov || copied {
-		draw_rect(dl, copy_r, th.hover_fill, 12.0)
-	}
-	draw_copy_icon(dl, copy_r.x + 13, copy_r.y + 12, copied ? th.text : th.text_muted)
-	draw_text_centered_y(dl, lbl, copy_r.x + 23, copy_r, 11.5, copied ? th.text : th.text_secondary, .Regular)
-
-	// Monospace code body
-	cy := r.y + hdr_h + 10.0
-	for ln in lines {
-		draw_text_ellipsized(dl, ln, r.x + 14, Rect{r.x + 14, cy, max(0, r.w - 28), 19.0}, max(0, r.w - 28), 12.0, th.text, .Mono)
-		cy += 19.0
-	}
-	return copy_r
-}
-
 // Fluid Functionalism ThinkingIndicator: animated matrix dots + the agent's real activity label
 // (see agent_activity.odin) and an optional quieter trailing `meta` (elapsed time).
 draw_ff_thinking_indicator :: proc(
@@ -256,78 +212,21 @@ draw_ff_thinking_indicator :: proc(
 	return h
 }
 
-// Fluid Functionalism ThinkingSteps: collapsible chain-of-thought step disclosure
-Thinking_Step :: struct {
-	label: Str_Id,
-	done:  bool,
-}
-
-measure_ff_thinking_steps :: proc(expanded: bool, step_count: int) -> f32 {
-	if !expanded do return 34.0
-	return 34.0 + f32(step_count) * 24.0 + 10.0
-}
-
-draw_ff_thinking_steps :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	header_lbl: string,
-	steps: []Thinking_Step,
-	expanded: bool,
-	loc: Locale,
-	th: ^Theme,
-	tier: Size_Tier,
-	mx, my: f32,
-	blocked: bool,
-) -> (toggle_r: Rect) {
-	sm := size_metrics(tier)
-	draw_surface(dl, r, 2, 12.0, th, 0)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	toggle_r = Rect{r.x, r.y, r.w, 34.0}
-	hov := !blocked && rect_contains(toggle_r, mx, my)
-	if hov {
-		draw_rect(dl, rect_inset(toggle_r, 3), th.hover_fill, 9.0)
-	}
-	draw_status_circle(dl, r.x + 16, r.y + 17, true, th.status_active)
-	draw_text_ellipsized(dl, header_lbl, r.x + 28, toggle_r, max(0, r.w - 56), sm.cap_pt + 0.5, hov ? th.text : th.text_secondary, .Regular)
-	draw_chevron_down(dl, r.x + r.w - 16, r.y + 17, th.text_muted, expanded)
-
-	if expanded {
-		draw_rect(dl, Rect{r.x + 12, r.y + 34, max(0, r.w - 24), 1}, th.border)
-		sy := r.y + 40.0
-		for st, i in steps {
-			sr := Rect{r.x + 14, sy, max(0, r.w - 28), 24.0}
-			// Vertical connector line between steps
-			if i < len(steps) - 1 {
-				draw_rect(dl, Rect{r.x + 15.5, sy + 16, 1.0, 12.0}, th.border_strong)
-			}
-			draw_status_circle(dl, r.x + 16, sy + 12, st.done, st.done ? th.text_secondary : th.text_muted)
-			draw_text_ellipsized(dl, tr(loc, st.label), r.x + 28, sr, max(0, r.w - 42), sm.cap_pt, st.done ? th.text_secondary : th.text_muted, .Regular)
-			sy += 24.0
-		}
-	}
-	return toggle_r
-}
-
 // Brand-accurate tint for each official SVG agent & captured-link brand logo
-// 0=Claude, 1=Codex, 2=Pi, 3=Antigravity, 4=OpenCode, 5=Aider, 6=Amp
-// 7=GitHub, 8=Slack, 9=Linear, 10=Notion, 11=Figma, 12=Vercel, 15=Grok, 16=Muse Code, 17=MiniMax Code
-agent_logo_tint :: proc(logo_id: i32, th: ^Theme) -> Color {
+// Logo_Kind slots: 0=Claude, 1=Codex, 2=Pi, 3=Gemini (Antigravity mark), 4=OpenCode, 5=Cursor, 6=Amp
+// 7=GitHub, 8=Slack, 9=Linear, 10=Notion, 11=Figma, 12=Vercel, 13=Sentry, 14=Git, 15=Grok, 16=Muse Code, 17=MiniMax Code
+agent_logo_tint :: proc(logo_id: Logo_Kind, th: ^Theme) -> Color {
 	switch logo_id {
-	case 0:  return Color{0.85, 0.47, 0.34, 1.0} // Claude coral (#D97757)
-	case 3:  return Color{0.192, 0.525, 1.0, 1.0} // Antigravity blue (#3186FF)
-	case 7:  return th.text                       // GitHub monochrome
-	case 8:  return Color{0.88, 0.24, 0.44, 1.0} // Slack magenta-rose
-	case 9:  return Color{0.44, 0.50, 0.94, 1.0} // Linear indigo (#5E6AD2)
-	case 10: return th.text                       // Notion monochrome
-	case 11: return Color{0.64, 0.35, 1.00, 1.0} // Figma violet (#A259FF)
-	case 12: return th.text                       // Vercel monochrome
-	case 13: return th.dark ? Color{0.66, 0.58, 0.90, 1.0} : Color{0.21, 0.18, 0.35, 1.0} // Sentry (#362D59, lifted on dark)
-	case 14: return Color{0.94, 0.31, 0.20, 1.0} // Git orange (#F05032)
-	case 15: return th.text                       // Grok monochrome
-	case 16: return Color{0.008, 0.471, 0.945, 1.0} // Muse Code blue (#0278F1)
-	case 17: return Color{1.0, 0.392, 0.322, 1.0} // MiniMax coral (#FF6452)
+	case .Claude: return Color{0.85, 0.47, 0.34, 1.0} // Claude coral (#D97757)
+	case .Gemini: return Color{0.192, 0.525, 1.0, 1.0} // Antigravity blue (#3186FF)
+	case .Slack: return Color{0.88, 0.24, 0.44, 1.0} // Slack magenta-rose
+	case .Linear: return Color{0.44, 0.50, 0.94, 1.0} // Linear indigo (#5E6AD2)
+	case .Figma: return Color{0.64, 0.35, 1.00, 1.0} // Figma violet (#A259FF)
+	case .Sentry: return th.dark ? Color{0.66, 0.58, 0.90, 1.0} : Color{0.21, 0.18, 0.35, 1.0} // Sentry (#362D59, lifted on dark)
+	case .Git: return Color{0.94, 0.31, 0.20, 1.0} // Git orange (#F05032)
+	case .Muse: return Color{0.008, 0.471, 0.945, 1.0} // Muse Code blue (#0278F1)
+	case .MiniMax: return Color{1.0, 0.392, 0.322, 1.0} // MiniMax coral (#FF6452)
+	case .None, .Codex, .Pi, .OpenCode, .Cursor, .Amp, .GitHub, .Notion, .Vercel, .Grok: // monochrome
 	}
 	return th.text
 }
@@ -376,110 +275,6 @@ classify_step_icon :: proc(step: string) -> (icon: UI_Icon, is_narration: bool) 
 	return .Info_Circle, true
 }
 
-// Fluid Functionalism AskUserQuestions (qa9aa stepped flow — sample/demo chat)
-Ask_Questions_State :: struct {
-	step:        int, // 0 or 1
-	selected:    [2]int, // -1 unselected, 0..2 option, 3 other
-	submitted:   bool,
-	other_field: Text_Field,
-	hover:       Fluid_Hover,
-}
-
-Ask_Questions_Hit :: struct {
-	option_rects: [3]Rect,
-	other_rect:   Rect,
-	skip_rect:    Rect,
-	back_rect:    Rect,
-	next_rect:    Rect,
-}
-
-measure_ff_ask_questions :: proc(st: ^Ask_Questions_State) -> f32 {
-	if st.submitted do return 46.0
-	return 236.0
-}
-
-draw_ff_ask_questions :: proc(
-	dl: ^Draw_List,
-	r: Rect,
-	st: ^Ask_Questions_State,
-	step_badge: string,
-	question: string,
-	options: [3]string,
-	other_placeholder: string,
-	skip_lbl, back_lbl, next_lbl, submit_lbl, done_lbl: string,
-	other_focused: bool,
-	th: ^Theme,
-	tier: Size_Tier,
-	mx, my: f32,
-	blocked: bool,
-	out_ime_rect: ^[4]f32,
-) -> Ask_Questions_Hit {
-	hit: Ask_Questions_Hit
-	sm := size_metrics(tier)
-	ff_ask_draw_surface(dl, r, th)
-	old := clip_push(dl, r)
-	defer dl.clip = old
-
-	if st.submitted {
-		draw_status_circle(dl, r.x + 20, r.y + r.h * 0.5, true, th.status_active)
-		draw_text_ellipsized(dl, done_lbl, r.x + 34, r, max(0, r.w - 50), sm.body_pt - 0.5, th.text_secondary, .Regular)
-		return hit
-	}
-
-	pad: f32 = 20.0
-	rin: f32 = 8.0
-	// Quiet step caption ("Question 1 of 2")
-	draw_text_ellipsized(dl, step_badge, r.x + pad, Rect{r.x + pad, r.y + 14, r.w - pad * 2, 18}, r.w - pad * 2, 12.0, th.text_muted, .Regular)
-
-	// Question title
-	draw_text_ellipsized(dl, question, r.x + pad, Rect{r.x + pad, r.y + 36, r.w - pad * 2, 22}, r.w - pad * 2, 15.5, th.text, .Medium)
-
-	// Option rows + Fluid Hover + right-side numbered chip / circular submit arrow
-	draw_fluid_hover(dl, &st.hover, th.hover_fill, 18.0)
-	oy := r.y + 66.0
-	sel := st.selected[st.step]
-	for i in 0 ..< 3 {
-		orr := Rect{r.x + rin, oy + f32(i) * 38.0, r.w - rin * 2, 36.0}
-		hit.option_rects[i] = orr
-		is_sel := (sel == i)
-		hov := !blocked && rect_contains(orr, mx, my)
-		if is_sel {
-			draw_rect(dl, orr, th.active_fill, 18.0)
-		}
-		chip_r := Rect{orr.x + orr.w - 6.0 - 26.0, orr.y + 5.0, 26.0, 26.0}
-		draw_text_ellipsized(dl, options[i], r.x + pad, orr, max(0, chip_r.x - 10.0 - (r.x + pad)), 13.5, (is_sel || hov) ? th.text : th.text_secondary, .Regular)
-		if hov {
-			draw_rect(dl, chip_r, th.primary_bg, 13.0)
-			draw_ui_icon(dl, .Arrow_Right, chip_r.x + 13.0, chip_r.y + 13.0, 12.0, th.primary_fg)
-		} else {
-			draw_text_center(dl, fmt.tprintf("%d", i + 1), chip_r, 11.5, is_sel ? th.text : th.text_muted, .Regular)
-		}
-	}
-
-	// Footer actions: Skip / Other / Back / Next or Submit (all full-pill Fluid Functionalism buttons!)
-	fy := r.y + r.h - 42.0
-	skip_w: f32 = 58.0
-	hit.skip_rect = Rect{r.x + rin, fy, skip_w, 30}
-	draw_ff_button(dl, hit.skip_rect, skip_lbl, .Ghost, th, .Compact, !blocked && rect_contains(hit.skip_rect, mx, my), false, false)
-
-	primary_lbl := (st.step == 0) ? next_lbl : submit_lbl
-	next_w := max(72.0, measure_text(primary_lbl, 12.5, .Regular) + 28.0)
-	hit.next_rect = Rect{r.x + r.w - rin - next_w, fy, next_w, 30}
-	draw_ff_button(dl, hit.next_rect, primary_lbl, .Primary, th, .Compact, !blocked && rect_contains(hit.next_rect, mx, my), false, false)
-
-	if st.step > 0 {
-		back_w: f32 = 64.0
-		hit.back_rect = Rect{hit.next_rect.x - back_w - 6, fy, back_w, 30}
-		draw_ff_button(dl, hit.back_rect, back_lbl, .Ghost, th, .Compact, !blocked && rect_contains(hit.back_rect, mx, my), false, false)
-	}
-
-	hit.other_rect = Rect{r.x + rin + skip_w + 8, fy, max(40, (st.step > 0 ? hit.back_rect.x : hit.next_rect.x) - (r.x + rin + skip_w + 16)), 30}
-	if hit.other_rect.w >= 96 {
-		draw_ff_text_input(dl, hit.other_rect, &st.other_field, other_placeholder, other_focused, th, out_ime_rect, 15.0)
-	}
-	return hit
-}
-
 // Neutral Fluid Functionalism Text Input (used in CommandMenu, composer & inline fields)
 draw_ff_text_input :: proc(
 	dl: ^Draw_List,
@@ -492,6 +287,7 @@ draw_ff_text_input :: proc(
 	radius: f32 = 10.0,
 	frameless: bool = false,
 	top_aligned: bool = false,
+	size: f32 = 0, // 0 = 14.5 frameless, 13 framed
 ) {
 	if !frameless {
 		bg := th.dark ? th.surfaces[1] : th.surfaces[2]
@@ -507,27 +303,25 @@ draw_ff_text_input :: proc(
 	old := clip_push(dl, inner)
 	defer dl.clip = old
 
-	pt: f32 = frameless ? 14.5 : 13.0
+	pt: f32 = size > 0 ? size : (frameless ? 14.5 : 13.0)
 	line_h: f32 = min(r.h, frameless ? 24.0 : 22.0)
 	line_y := top_aligned ? r.y : (r.y + (r.h - line_h) * 0.5)
 	line_box := Rect{r.x, line_y, r.w, line_h}
-	caret_h: f32 = frameless ? 18.0 : min(16.0, line_h - 4.0)
+	caret_h: f32 = frameless && size == 0 ? 18.0 : min(16.0, line_h - 4.0)
 	caret_y := line_box.y + (line_box.h - caret_h) * 0.5
 
 	if len(txt) == 0 && len(marked) == 0 {
+		draw_text_centered_y(dl, placeholder, tx, line_box, pt, th.text_muted, .Regular)
 		if focused {
 			if caret_visible(tx, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{tx, caret_y, 1.5, caret_h}, caret_col, 0.75)
 			out_ime_rect^ = {tx, caret_y, 2, caret_h}
-			draw_text_centered_y(dl, placeholder, tx + 5.0, line_box, pt, th.text_muted, .Regular)
-		} else {
-			draw_text_centered_y(dl, placeholder, tx, line_box, pt, th.text_muted, .Regular)
 		}
 	} else {
 		w := measure_text(txt, pt, .Regular)
 		avail := max(30.0, inner.w - 14.0)
 		scroll_x := w > avail ? (w - avail) : 0.0
 		dx := tx - scroll_x
-		if field.select_all && focused {
+		if focused && field_all_selected(field) {
 			// Hugs exact line height cleanly (never a giant tall box!)
 			draw_rect(dl, Rect{dx - 2, line_box.y + 1, w + 4, line_box.h - 2}, th.active_fill, 5.0)
 		}
@@ -539,7 +333,7 @@ draw_ff_text_input :: proc(
 			mw = draw_text_centered_y(dl, marked, dx + w, line_box, pt, th.text, .Regular)
 			draw_rect(dl, Rect{dx + w, line_box.y + line_box.h - 2, mw, 1.5}, caret_col)
 		}
-		if focused && !field.select_all {
+		if focused && !field_all_selected(field) {
 			cx := dx + w + mw + 1.5
 			if caret_visible(cx, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{cx, caret_y, 1.5, caret_h}, caret_col, 0.75)
 			out_ime_rect^ = {cx, caret_y, 2, caret_h}
@@ -659,6 +453,7 @@ composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, a
 	if field == &g_app.composer_field {
 		att_h += composer_quotes_area_h(col_w) // composer_quotes.odin
 		att_h += composer_paste_chips_area_h(col_w) // composer_paste.odin
+		att_h += composer_secrets_area_h(col_w) // composer_secrets.odin
 	}
 	// composer_split.odin: one line when empty so the prompt and button row share a centerline.
 	btn_h := composer_btn_h(g_app.size_tier)
@@ -667,8 +462,12 @@ composer_desired_height :: proc(field: ^Text_Field, col_w: f32, is_home: bool, a
 		txt := field_str(field)
 		marked := field_marked(field)
 		full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
-		lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-		composer_wrap_lines_for_field(field, full, composer_text_w(col_w), COMPOSER_FONT_PT, &lines)
+		if field == &g_app.composer_field && privacy_mode_active() && len(marked) == 0 {
+			full = privacy_redact_text(full, context.temp_allocator)
+		}
+		scratch: [dynamic]Composer_Wrapped_Line
+		scratch.allocator = context.temp_allocator
+		lines := composer_wrap_slice_for_field(field, full, composer_text_w(col_w), COMPOSER_FONT_PT, &scratch)
 		n_lines = max(1, len(lines))
 	}
 	text_h := min(f32(n_lines) * COMPOSER_LINE_H, COMPOSER_MAX_TEXT_H)
@@ -680,8 +479,9 @@ composer_max_scroll_y :: proc(field: ^Text_Field, input_r: Rect) -> f32 {
 	txt := field_str(field)
 	marked := field_marked(field)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s", txt, marked) : txt
-	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
-	composer_wrap_lines_for_field(field, full, composer_wrap_w(input_r.w), COMPOSER_FONT_PT, &lines)
+	scratch: [dynamic]Composer_Wrapped_Line
+	scratch.allocator = context.temp_allocator
+	lines := composer_wrap_slice_for_field(field, full, composer_wrap_w(input_r.w), COMPOSER_FONT_PT, &scratch)
 	content_h := f32(max(1, len(lines))) * COMPOSER_LINE_H
 	return max(0.0, content_h - input_r.h)
 }
@@ -709,14 +509,13 @@ draw_ff_multiline_input :: proc(
 
 	if len(txt) == 0 && len(marked) == 0 {
 		field.scroll_y = 0
+		snap_caret := composer_smooth_sync_text(field, "", 0, 0, focused)
+		_ = composer_smooth_scroll_y(field, 0.0, false)
 		line_box := Rect{r.x, r.y, r.w, line_h}
-		caret_y := line_box.y + (line_box.h - caret_h) * 0.5
+		caret_local_y := (line_h - caret_h) * 0.5
+		draw_text_centered_y(dl, placeholder, r.x, line_box, pt, th.text_muted, .Regular)
 		if focused {
-			if caret_visible(r.x, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{r.x, caret_y, 1.5, caret_h}, caret_col, 0.75)
-			out_ime_rect^ = {r.x, caret_y, 2, caret_h}
-			draw_text_centered_y(dl, placeholder, r.x + 5.0, line_box, pt, th.text_muted, .Regular)
-		} else {
-			draw_text_centered_y(dl, placeholder, r.x, line_box, pt, th.text_muted, .Regular)
+			composer_smooth_draw_caret(dl, field, r, 0.0, 0.0, caret_local_y, caret_h, caret_col, out_ime_rect, snap_caret)
 		}
 		return
 	}
@@ -725,21 +524,37 @@ draw_ff_multiline_input :: proc(
 	mark_start := cur_pos
 	mark_end := cur_pos + len(marked)
 	full := (len(marked) > 0) ? fmt.tprintf("%s%s%s", txt[:cur_pos], marked, txt[cur_pos:]) : txt
-	lines := make([dynamic]Composer_Wrapped_Line, 0, 16, context.temp_allocator)
+	sel_lo, sel_hi, has_sel := field_sel_range(field)
+	if field == &g_app.composer_field && privacy_mode_active() && len(marked) == 0 {
+		full, mark_end, sel_lo, sel_hi = privacy_redact_composer_display(full, mark_end, sel_lo, sel_hi, context.temp_allocator)
+		mark_start = mark_end
+	}
+	snap_caret := composer_smooth_sync_text(field, full, mark_end, len(marked), focused)
+	scratch: [dynamic]Composer_Wrapped_Line
+	scratch.allocator = context.temp_allocator
 	avail_w := composer_wrap_w(r.w)
-	composer_wrap_lines_for_field(field, full, avail_w, pt, &lines)
+	lines := composer_wrap_slice_for_field(field, full, avail_w, pt, &scratch)
 
-	// Locate exact line index for the live caret (`mark_end` in `full`)
+	// Locate exact line index for the live caret (`mark_end` in `full`) in O(log N)
 	caret_full_pos := mark_end
 	caret_line_idx := max(0, len(lines) - 1)
-	for ln, li in lines {
-		if caret_full_pos >= ln.start && caret_full_pos <= ln.end {
-			caret_line_idx = li
-			// If caret sits right at a soft-wrapped space boundary, prefer start of next line if next line starts at caret_full_pos
-			if caret_full_pos == ln.end && li + 1 < len(lines) && lines[li + 1].start == caret_full_pos {
-				caret_line_idx = li + 1
+	{
+		lo, hi := 0, len(lines) - 1
+		for lo <= hi {
+			mid := (lo + hi) / 2
+			ln := lines[mid]
+			if caret_full_pos < ln.start {
+				hi = mid - 1
+			} else if caret_full_pos > ln.end {
+				lo = mid + 1
+			} else {
+				caret_line_idx = mid
+				// If caret sits right at a soft-wrapped space boundary, prefer start of next line if next line starts at caret_full_pos
+				if caret_full_pos == ln.end && mid + 1 < len(lines) && lines[mid + 1].start == caret_full_pos {
+					caret_line_idx = mid + 1
+				}
+				break
 			}
-			break
 		}
 	}
 
@@ -763,22 +578,26 @@ draw_ff_multiline_input :: proc(
 		}
 		field.scroll_y = clamp(field.scroll_y, 0.0, max_scroll)
 	}
+	shown_scroll_y := composer_smooth_scroll_y(field, max_scroll, caret_moved)
 
-	if field == &g_app.composer_field do home_send_note_text(r, field.scroll_y) // home_send.odin
-	sel_lo, sel_hi, has_sel := field_sel_range(field)
+	if field == &g_app.composer_field do home_send_note_text(r, shown_scroll_y) // home_send.odin
 	sel_col := th.dark ? Color{0.28, 0.56, 0.98, 0.36} : Color{0.20, 0.50, 0.96, 0.24}
 
-	caret_x := r.x
-	caret_y := r.y + (line_h - caret_h) * 0.5
+	caret_local_x := f32(0.0)
+	caret_local_y := (line_h - caret_h) * 0.5
 
-	for ln, li in lines {
-		ly := r.y + f32(li) * line_h - field.scroll_y
+	// Iterate only the visible line range instead of all 1,000+ wrapped lines.
+	first_vis := max(0, int((shown_scroll_y - 2.0) / line_h))
+	last_vis := min(len(lines), int((shown_scroll_y + r.h + 2.0) / line_h) + 2)
+	for li in first_vis ..< last_vis {
+		ln := lines[li]
+		ly := r.y + f32(li) * line_h - shown_scroll_y
+		if ly + line_h < r.y - 2.0 || ly > r.y + r.h + 2.0 do continue
 		line_box := Rect{r.x, ly, r.w, line_h}
 		seg := full[ln.start:ln.end]
-		visible := (ly + line_h >= r.y - 2.0 && ly <= r.y + r.h + 2.0)
 
 		// Continuous rectangular selection highlight for [sel_lo, sel_hi)
-		if has_sel && len(marked) == 0 && focused && visible {
+		if has_sel && len(marked) == 0 && focused {
 			s0 := max(ln.start, sel_lo)
 			s1 := min(ln.end, sel_hi)
 			if s1 > s0 || (sel_lo <= ln.start && sel_hi > ln.end) {
@@ -790,45 +609,45 @@ draw_ff_multiline_input :: proc(
 		}
 
 		// Each standalone "/goal" word on this line wears a small beam of its own (goal_beam.odin).
-		if visible && field == &g_app.composer_field && g_goal_beam.fade > 0.002 {
-			draw_goal_words_on_line(dl, full, ln.start, ln.end, r.x, line_box, pt, th)
+		if field == &g_app.composer_field && g_goal_beam.fade > 0.002 {
+			draw_goal_words_on_line(dl, full, ln.start, ln.end, r.x, line_box, pt, th, nil, field)
 		}
 
 		// Render prefix text, optional IME marked text with underline, and suffix text
 		end_x := r.x
-		if visible {
-			if len(marked) == 0 {
-				if len(seg) > 0 && !composer_draw_line_with_mentions(dl, field, full, ln.start, ln.end, end_x, line_box, pt, th.text, th) { // mention_tokens.odin
-					end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
+		if len(marked) == 0 {
+			q0 := dl.count
+			if len(seg) > 0 && !composer_draw_line_with_mentions(dl, field, full, ln.start, ln.end, end_x, line_box, pt, th.text, th) { // mention_tokens.odin
+				end_x += draw_text_centered_y(dl, seg, end_x, line_box, pt, th.text, .Regular)
+			}
+			composer_smooth_apply_line_reveals(dl, q0, field, full, ln.start, ln.end, r.x, pt)
+		} else {
+			// Prefix before IME marked range
+			if ln.start < mark_start {
+				p_end := min(ln.end, mark_start)
+				if p_end > ln.start {
+					end_x += draw_text_centered_y(dl, full[ln.start:p_end], end_x, line_box, pt, th.text, .Regular)
 				}
-			} else {
-				// Prefix before IME marked range
-				if ln.start < mark_start {
-					p_end := min(ln.end, mark_start)
-					if p_end > ln.start {
-						end_x += draw_text_centered_y(dl, full[ln.start:p_end], end_x, line_box, pt, th.text, .Regular)
-					}
-				}
-				// IME marked range (underlined)
-				m0 := max(ln.start, mark_start)
-				m1 := min(ln.end, mark_end)
-				if m1 > m0 {
-					mw := draw_text_centered_y(dl, full[m0:m1], end_x, line_box, pt, th.text, .Regular)
-					draw_rect(dl, Rect{end_x, ly + line_h - 2, mw, 1.5}, caret_col)
-					end_x += mw
-				}
-				// Suffix after IME marked range
-				if ln.end > mark_end {
-					s_start := max(ln.start, mark_end)
-					if ln.end > s_start {
-						end_x += draw_text_centered_y(dl, full[s_start:ln.end], end_x, line_box, pt, th.text, .Regular)
-					}
+			}
+			// IME marked range (underlined)
+			m0 := max(ln.start, mark_start)
+			m1 := min(ln.end, mark_end)
+			if m1 > m0 {
+				mw := draw_text_centered_y(dl, full[m0:m1], end_x, line_box, pt, th.text, .Regular)
+				draw_rect(dl, Rect{end_x, ly + line_h - 2, mw, 1.5}, caret_col)
+				end_x += mw
+			}
+			// Suffix after IME marked range
+			if ln.end > mark_end {
+				s_start := max(ln.start, mark_end)
+				if ln.end > s_start {
+					end_x += draw_text_centered_y(dl, full[s_start:ln.end], end_x, line_box, pt, th.text, .Regular)
 				}
 			}
 		}
 
 		// A selected image is tinted like selected text, over the picture (inline_images.odin).
-		if has_sel && len(marked) == 0 && focused && visible && inline_has_tok(seg) {
+		if has_sel && len(marked) == 0 && focused && inline_has_tok(seg) {
 			baseline := line_box.y + line_h * 0.5 + pt * 0.35
 			for p := max(ln.start, sel_lo); p < min(ln.end, sel_hi); p += 1 {
 				if _, ok := inline_tok_at(full, p); !ok do continue
@@ -836,27 +655,35 @@ draw_ff_multiline_input :: proc(
 				draw_rect(dl, inline_tok_rect(tx, baseline, pt), sel_col, INLINE_TOK_R)
 			}
 		}
+	}
 
-		if li == caret_line_idx {
-			c_in_line := clamp(caret_full_pos, ln.start, ln.end)
-			cw := (c_in_line > ln.start) ? composer_line_x_at(field, full, ln.start, c_in_line, pt) : 0.0
-			caret_x = min(r.x + r.w - 2.0, r.x + cw + (c_in_line > ln.start ? 0.5 : 0.0))
-			caret_y = ly + (line_h - caret_h) * 0.5
-		}
+	if caret_line_idx >= 0 && caret_line_idx < len(lines) {
+		ln := lines[caret_line_idx]
+		c_in_line := clamp(caret_full_pos, ln.start, ln.end)
+		cw := (c_in_line > ln.start) ? composer_line_x_at(field, full, ln.start, c_in_line, pt) : 0.0
+		caret_local_x = min(max(0.0, r.w - 2.0), cw + (c_in_line > ln.start ? 0.5 : 0.0))
+		caret_local_y = f32(caret_line_idx) * line_h + (line_h - caret_h) * 0.5
 	}
 
 	if focused && !has_sel {
-		if caret_visible(caret_x, caret_y, 1.5, caret_h) do draw_rect(dl, Rect{caret_x, caret_y, 1.5, caret_h}, caret_col, 0.75)
-		out_ime_rect^ = {caret_x, caret_y, 2, caret_h}
+		composer_smooth_draw_caret(dl, field, r, shown_scroll_y, caret_local_x, caret_local_y, caret_h, caret_col, out_ime_rect, snap_caret)
 	}
 
 	if max_scroll > 1.0 && content_h > 1.0 {
 		frac := clamp(r.h / content_h, 0.14, 1.0)
 		th_h := max(18.0, r.h * frac)
-		ty := r.y + (field.scroll_y / max_scroll) * (r.h - th_h)
+		ty := r.y + (shown_scroll_y / max_scroll) * (r.h - th_h)
 		sb_col := th.dark ? Color{1, 1, 1, 0.22} : Color{0, 0, 0, 0.18}
 		draw_rect(dl, Rect{r.x + r.w - 3.0, ty, 3.0, th_h}, sb_col, 1.5)
 	}
+}
+
+composer_att_remove_hovered :: proc(hit: ^Composer_Attachment_Hit, mx, my: f32) -> bool {
+	if hit == nil do return false
+	for i in 0 ..< hit.count {
+		if rect_contains(hit.remove_rects[i], mx, my) do return true
+	}
+	return false
 }
 
 // Fluid Functionalism InputMessage (maJBA chat composer with attachments strip, multiline wrap,
@@ -867,7 +694,7 @@ draw_ff_input_message :: proc(
 	field: ^Text_Field,
 	placeholder: string,
 	mode_label: string,
-	model_logo_id: i32,
+	model_logo_id: Logo_Kind,
 	is_running: bool,
 	focused: bool,
 	mode_open: bool,
@@ -893,14 +720,20 @@ draw_ff_input_message :: proc(
 	btn_h := g.btn_h
 	level := th.dark ? 2 : 3
 	rad := COMPOSER_RADIUS
-	if th.dark {
-		draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
+	use_glass := glass_enabled() && !glass_workspace_covered() && field == &g_app.composer_field
+	glass_tok: Glass_Token
+	if use_glass {
+		glass_tok = glass_surface_begin(dl, GLASS_ID_COMPOSER, box, rad, interactive = true, merge_group = 1)
 	} else {
-		draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
-		draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
+		if th.dark {
+			draw_shadow(dl, box, rad, 10.0, 2.0, Color{0, 0, 0, 0.14})
+		} else {
+			draw_shadow(dl, box, rad, 14.0, 3.0, Color{0, 0, 0, 0.045})
+			draw_shadow(dl, box, rad, 3.0, 1.0, Color{0, 0, 0, 0.025})
+		}
+		border := composer_box_border(th, focused, solid_over_blur)
+		draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 	}
-	border := composer_box_border(th, focused, solid_over_blur)
-	draw_rect(dl, box, composer_box_fill(th, solid_over_blur), rad, border, 1.0)
 	if field == &g_app.composer_field {
 		goal_beam_frame(field) // goal_beam.odin: a draft that contains "/goal"
 		goal_beam_draw(dl, box, rad, .Md, th)
@@ -918,6 +751,7 @@ draw_ff_input_message :: proc(
 	if field == &g_app.composer_field {
 		att_offset = composer_quotes_draw(dl, box, th, mx, my, blocked) // Reply / Quote cards
 		att_offset += composer_paste_chips_draw(dl, box, att_offset, th, mx, my, blocked) // Large paste chips
+		att_offset += composer_secrets_draw(dl, box, att_offset, th, mx, my, blocked) // Pasted API key / secret chips
 	}
 	if out_att_hit != nil do out_att_hit^ = {}
 	if len(attachments) > 0 {
@@ -937,7 +771,8 @@ draw_ff_input_message :: proc(
 				base := p
 				if sl := strings.last_index_byte(p, '/'); sl >= 0 && sl + 1 < len(p) do base = p[sl + 1:]
 				is_img := attachment_is_image(p)
-				pw: f32 = is_img ? 44.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0)
+				is_vid := !is_img && attachment_is_video(p)
+				pw: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
 				if pax + pw > max_x do break
 				if is_img {
 					if ikey := composer_inline_key_for(p); ikey >= 0 {
@@ -958,40 +793,47 @@ draw_ff_input_message :: proc(
 				base = p[sl + 1:]
 			}
 			is_img := attachment_is_image(p)
-			pill_w: f32 = is_img ? 44.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0)
+			is_vid := !is_img && attachment_is_video(p)
+			is_media := is_img || is_vid
+			pill_w: f32 = is_img ? 44.0 : (is_vid ? 52.0 : clamp(measure_text(base, 11.5, .Regular) + 46.0, 72.0, 168.0))
 			if ax + pill_w > max_x do break
 			pr := Rect{ax, ay, pill_w, 36.0}
-			// An image with a place in the text lights up with it: pointer on either one.
+			// An image with a place in the text lights up with it: pointer on either one (no vertical shift).
 			ikey := is_comp && is_img ? composer_inline_key_for(p) : -1
 			linked := ikey >= 0 && ikey == g_cinline.hover_key
+			vid_hov := is_vid && !blocked && rect_contains(pr, mx, my)
 			dimmed := any_linked && !linked && ikey >= 0
-			if linked do pr.y -= 1.5
-			bcol := linked ? th.border_strong : th.border
+			bcol := (linked || vid_hov) ? th.border_strong : th.border
 			draw_rect(dl, pr, th.surfaces[1], 10.0, bcol, 1.0)
 			if linked do draw_rect(dl, rect_inset(pr, -2.0), Color{0, 0, 0, 0}, 12.0, th.focus_ring, 1.5)
 
 			// Remove 'x' badge
-			rem_r := is_img ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
+			rem_r := is_media ? Rect{pr.x + pr.w - 13.0, pr.y - 3.0, 16.0, 16.0} : Rect{pr.x + pr.w - 20.0, pr.y + 10.0, 16.0, 16.0}
+			lifted := false
 
-			if is_img {
+			if is_media {
 				ir := rect_inset(pr, 1.0)
 				iw, ih, u0, v0, u1, v1: f32
 				cp := strings.clone_to_cstring(p, context.temp_allocator)
 				st := diri_os_image_slot(cp, &iw, &ih, &u0, &v0, &u1, &v1)
-				lifted := is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r)
+				lifted = is_comp && zoom_thumb(dl, ir, p, ZOOM_KEY_COMPOSER | u64(ai), true, 9.0, rem_r, is_vid)
 				img_alpha: f32 = dimmed ? 0.48 : 1.0
 				if lifted {
 					// attachment_zoom.odin: open full-window; its slot stays empty
 				} else if st == 1 {
 					cu0, cv0, cu1, cv1 := zoom_cover_uv_for(ir, iw, ih, u0, v0, u1, v1) // fill, not stretch
 					draw_image_rect(dl, ir, cu0, cv0, cu1, cv1, 9.0, alpha = img_alpha)
+					if is_vid do zoom_draw_play_badge(dl, ir, true, img_alpha)
+				} else if is_vid {
+					draw_rect(dl, ir, th.surfaces[2], 9.0)
+					zoom_draw_play_badge(dl, ir, true, img_alpha)
 				} else {
 					ic := th.text_muted
 					ic[3] *= img_alpha
 					draw_ui_icon(dl, .File_06, pr.x + pr.w * 0.5, pr.y + pr.h * 0.5, 13.0, ic)
 				}
 				// Corner index badge matching the inline numeric anchor in the text.
-				if ikey >= 0 && !lifted {
+				if is_img && ikey >= 0 && !lifted {
 					inline_draw_thumb_badge(dl, pr, ai + 1, true, dimmed ? 0.65 : 1.0)
 				}
 			} else {
@@ -999,12 +841,14 @@ draw_ff_input_message :: proc(
 				draw_text_ellipsized(dl, base, pr.x + 24.0, pr, max(12.0, pr.w - 44.0), 11.5, th.text_secondary, .Regular)
 			}
 
-			rhov := !blocked && rect_contains(rem_r, mx, my)
-			if is_img || rhov {
-				rbg := rhov ? th.primary_bg : th.surfaces[3]
-				draw_rect(dl, rem_r, rbg, 8.0, th.border, 1.0)
+			if !lifted {
+				rhov := !blocked && rect_contains(rem_r, mx, my)
+				if is_media || rhov {
+					rbg := rhov ? th.primary_bg : th.surfaces[3]
+					draw_rect(dl, rem_r, rbg, 8.0, th.border, 1.0)
+				}
+				draw_ui_icon(dl, .X_Close, rem_r.x + 8.0, rem_r.y + 8.0, 9.5, rhov ? th.primary_fg : th.text_muted)
 			}
-			draw_ui_icon(dl, .X_Close, rem_r.x + 8.0, rem_r.y + 8.0, 9.5, rhov ? th.primary_fg : th.text_muted)
 			if out_att_hit != nil && out_att_hit.count < len(out_att_hit.remove_rects) {
 				out_att_hit.remove_rects[out_att_hit.count] = rem_r
 				out_att_hit.count += 1
@@ -1016,7 +860,7 @@ draw_ff_input_message :: proc(
 	// Single right-hand button inside the box: Send (idle), Stop (running + empty), or
 	// Steer/Queue (running + draft). Keeping one slot means drafts never rewrap when a turn starts or ends.
 	_ = out_followup_hit
-	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && g_paste_chips.n > 0)
+	has_text := field.len > 0 || field.marked_len > 0 || len(attachments) > 0 || (field == &g_app.composer_field && (g_paste_chips.n > 0 || g_secret_chips.n > 0))
 	send_r = g.send
 	left_edge_x := send_r.x
 	text_x := box.x + composer_text_inset_l(btn_h)
@@ -1067,6 +911,7 @@ draw_ff_input_message :: proc(
 		draw_arrow_up_icon(dl, send_r.x + btn_h * 0.5, send_r.y + btn_h * 0.5, s_fg)
 	}
 	dl.clip = box_clip
+	if use_glass do glass_surface_end(dl, glass_tok)
 
 	// Settings row under the box: model chip on the left, "+" and mic/dictation on the right;
 	// composer_footer_draw fills the span between them (permissions, schedule, context meter).
@@ -1116,16 +961,6 @@ draw_ff_select_trigger :: proc(
 	draw_rect(dl, r, fill, rad, border, 1.0)
 	draw_text_ellipsized(dl, value_label, r.x + 14, r, max(0, r.w - 36), 13.0, th.text, .Regular)
 	draw_chevron_down(dl, r.x + r.w - 15, r.y + r.h * 0.5, th.text_muted, open)
-}
-
-// Helper for formatted step badge ("Question 1 of 2" / "Pregunta 1 de 2" / "问题 1 / 2")
-format_step_badge :: proc(buf: []u8, loc: Locale, step: int) -> string {
-	switch loc {
-	case .EN: return fmt.bprintf(buf, "Question %d of 2", step + 1)
-	case .ES: return fmt.bprintf(buf, "Pregunta %d de 2", step + 1)
-	case .ZH: return fmt.bprintf(buf, "问题 %d / 2", step + 1)
-	}
-	return fmt.bprintf(buf, "Question %d of 2", step + 1)
 }
 
 @(test)

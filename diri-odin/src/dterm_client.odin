@@ -49,8 +49,8 @@ dc_connect :: proc(sock: string) -> i32 {
 @(private = "file")
 dc_send_hello :: proc(ts: ^Term_Session, fd: i32, keep_size := false) -> bool {
 	line := keep_size \
-		? fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"keep_size\":true,\"dark\":%v}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint) \
-		: fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"dark\":%v}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint)
+		? fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"keep_size\":true,\"dark\":%v,\"links\":%d}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint, TERM_MAX_HYPERLINKS) \
+		: fmt.tprintf("%s,\"cols\":%d,\"rows\":%d,\"dark\":%v,\"links\":%d}}\n", ts.dterm_hello, ts.primary.cols, ts.primary.rows, ts.dark_mode_hint, TERM_MAX_HYPERLINKS)
 	return diri_fd_write_all(fd, raw_data(line), i32(len(line))) == 0
 }
 
@@ -211,7 +211,7 @@ dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 		dterm_client_meta(ts, dark == 1 ? `{"dark":true}` : `{"dark":false}`)
 	}
 	got := false
-	buf: [16384]u8
+	buf: [65536]u8
 	for i in 0 ..< 256 {
 		if i > 0 && term_parse_budget_spent() { // the frame's parse budget (terminal_pty_read.odin); the first slice is always read
 			if diri_os_fd_pending(ts.master_fd) > 0 do term_parse_rest_later() // term_pump.odin
@@ -219,9 +219,18 @@ dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 		}
 		n := term_pty_read(ts.master_fd, term_parse_slice(buf[:]))
 		if n > 0 {
-			append(&ts.dterm_rx, ..buf[:n])
+			kn := int(n)
+			if len(ts.dterm_rx) == 0 {
+				off, g := dc_parse_frames(ts, buf[:kn], now_sec)
+				if g do got = true
+				if ts.master_fd >= 0 && off < kn do append(&ts.dterm_rx, ..buf[off:kn])
+			} else {
+				append(&ts.dterm_rx, ..buf[:kn])
+				if dc_frames(ts, now_sec) do got = true
+			}
+		} else if len(ts.dterm_rx) > 0 {
+			if dc_frames(ts, now_sec) do got = true
 		}
-		if dc_frames(ts, now_sec) do got = true
 		if n < 0 {
 			dc_lost(ts)
 			break
@@ -234,12 +243,23 @@ dterm_client_poll :: proc(ts: ^Term_Session, now_sec: f64) -> bool {
 // Applies every complete frame in dterm_rx.
 @(private = "file")
 dc_frames :: proc(ts: ^Term_Session, now_sec: f64) -> (got: bool) {
-	off := 0
+	off, g := dc_parse_frames(ts, ts.dterm_rx[:], now_sec)
+	got = g
+	if off > 0 && ts.master_fd >= 0 {
+		if off == len(ts.dterm_rx) do clear(&ts.dterm_rx)
+		else do remove_range(&ts.dterm_rx, 0, off)
+	}
+	return
+}
+
+// Applies every complete frame in `data` and returns the bytes consumed.
+@(private = "file")
+dc_parse_frames :: proc(ts: ^Term_Session, data: []u8, now_sec: f64) -> (off: int, got: bool) {
 	for {
-		kind, payload, used, ok, bad := dterm_frame_next(ts.dterm_rx[off:])
+		kind, payload, used, ok, bad := dterm_frame_next(data[off:])
 		if bad {
 			dc_lost(ts)
-			return
+			return 0, got
 		}
 		if !ok do break
 		off += used
@@ -276,7 +296,6 @@ dc_frames :: proc(ts: ^Term_Session, now_sec: f64) -> (got: bool) {
 			got = true
 		}
 	}
-	if off > 0 && ts.master_fd >= 0 do remove_range(&ts.dterm_rx, 0, off)
 	return
 }
 
@@ -348,7 +367,9 @@ dterm_client_sync_rows :: proc(app: ^App_State) {
 	for e in arr {
 		o := e.(json.Object) or_continue
 		id := json_obj_str(o, "id", "")
-		if at := dterm_agent_index(app, id); at >= 0 && app.agents[at].dterm_id_len == 0 do app.agents[at].dterm_id_len = copy(app.agents[at].dterm_id_buf[:], id)
+		if at := dterm_agent_index(app, id); at >= 0 {
+			if td := row_terminal(&app.agents[at]); td != nil && td.dterm_id_len == 0 do td.dterm_id_len = copy(td.dterm_id_buf[:], id)
+		}
 		if len(id) == 0 || dterm_agent_index(app, id) >= 0 do continue
 		meta := json_obj_str(o, "meta", "")
 		mo: json.Object
@@ -375,7 +396,7 @@ dterm_agent_index :: proc(app: ^App_State, dt: string) -> int {
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.kind == .Terminal && a.dterm_id_len > 0 && string(a.dterm_id_buf[:a.dterm_id_len]) == dt do return i
+		if len(row_dterm_id(a)) > 0 && row_dterm_id(a) == dt do return i
 	}
 	return -1
 }
@@ -383,19 +404,20 @@ dterm_agent_index :: proc(app: ^App_State, dt: string) -> int {
 // Spawns a pane's terminal in the daemon. nil when there's no daemon to run it (the caller then
 // runs it in the app, as before).
 dterm_client_spawn :: proc(app: ^App_State, a: ^Agent_Thread, cwd, resume: string) -> ^Term_Session {
-	if len(g_dterm_sock) == 0 do return nil
-	if a.dterm_id_len == 0 { // the row's own id (term_family_app.odin)
+	td := row_terminal(a)
+	if len(g_dterm_sock) == 0 || td == nil do return nil
+	if td.dterm_id_len == 0 { // the row's own id (term_family_app.odin)
 		if id := agent_id(a); term_row_is_dterm_id(id) {
-			a.dterm_id_len = copy(a.dterm_id_buf[:], id)
+			td.dterm_id_len = copy(td.dterm_id_buf[:], id)
 		} else {
-			a.dterm_id_len = len(dterm_new_id(a.dterm_id_buf[:]))
+			td.dterm_id_len = len(dterm_new_id(td.dterm_id_buf[:]))
 		}
 	}
-	fam_app_know(string(a.dterm_id_buf[:a.dterm_id_len]))
+	fam_app_know(row_dterm_id(a))
 	cols, rows, _ := app_initial_term_size(app)
 	ts := term_session_create(cols, rows, app.dark_mode)
 	open_argv_attach(ts) // open_handler.odin
-	if !dterm_client_attach(ts, g_dterm_sock, string(a.dterm_id_buf[:a.dterm_id_len]), a.term_agent, cwd, resume, dterm_row_meta(app, a), string(a.d1_sid_buf[:a.d1_sid_len]), keep_size = true) {
+	if !dterm_client_attach(ts, g_dterm_sock, row_dterm_id(a), td.agent, cwd, resume, dterm_row_meta(app, a), row_d1_sid(a), keep_size = true) {
 		term_session_destroy(ts)
 		return nil
 	}
@@ -405,7 +427,7 @@ dterm_client_spawn :: proc(app: ^App_State, a: ^Agent_Thread, cwd, resume: strin
 dterm_row_meta :: proc(app: ^App_State, a: ^Agent_Thread) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, `{"project":`)
-	json_write_str(&sb, string(a.term_group_path_buf[:a.term_group_path_len]))
+	json_write_str(&sb, string(a.project_path_buf[:a.project_path_len]))
 	strings.write_string(&sb, `,"title":`)
 	json_write_str(&sb, string(a.title_buf[:a.title_len]))
 	if a.named do strings.write_string(&sb, `,"named":true`) // session_rename.odin
@@ -418,8 +440,7 @@ dterm_row_meta :: proc(app: ^App_State, a: ^Agent_Thread) -> string {
 // close_session_at / undo: a closed row keeps running until its undo entry goes, as before; the
 // daemon ends it if the app goes away first.
 dterm_client_mark_closed :: proc(app: ^App_State, a: ^Agent_Thread, closed: bool) {
-	if a.kind != .Terminal || a.term_slot < 0 || a.term_slot >= MAX_TERM_SESSIONS do return
-	dterm_client_meta(app.terms[a.term_slot], closed ? `{"closed":true}` : `{"closed":false}`)
+	if ts := row_term(app, a); ts != nil do dterm_client_meta(ts, closed ? `{"closed":true}` : `{"closed":false}`)
 }
 
 // ── Hidden tabs ───────────────────────────────────────────────────────────────

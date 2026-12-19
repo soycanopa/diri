@@ -4,7 +4,7 @@ import "core:strings"
 
 // ── Model picker ────────────────────────────────────────────────────────────
 // Icon tabs above the search field: Favorites first, then the active providers (Claude, Codex,
-// Antigravity) and one tab per active ACP agent with its own agent logo. Each tab lists only its
+// Antigravity, Grok) and one tab per active ACP agent with its own agent logo. Each tab lists only its
 // provider's or agent's models; the search field filters the current tab. Every model row has a
 // star that saves it to Favorites, and an agent's own row leaves the choice to the agent.
 //
@@ -39,7 +39,7 @@ Picker_Row_Kind :: enum u8 {Model, Note, Sub, Update, Cli_Default} // Update: co
 
 Picker_Tab_Kind :: enum u8 {
 	Favorites,
-	Provider, // Claude, Codex, Antigravity
+	Provider, // Claude, Codex, Antigravity, Grok
 	Acp,      // one active ACP agent ("acp:<agent>")
 }
 
@@ -48,7 +48,7 @@ Picker_Tab :: struct {
 	prov:  Agent_Provider, // kind .Provider
 	agent: string,         // kind .Acp: the catalog entry ID
 	label: string,         // tooltip title
-	logo:  i32,            // draw_agent_logo id, -1 = none
+	logo:  Logo_Kind,      // draw_agent_logo id, .None = none
 }
 
 Picker_Row :: struct {
@@ -95,7 +95,7 @@ Model_Picker :: struct {
 g_picker := Model_Picker{at = -1, hover_k = -1}
 
 model_picker_open_reset :: proc(app: ^App_State) {
-	if models_reload_acp() do app.assistant_mode = model_index_by_id(model_selected_id()) // acp_catalog.odin
+	_ = models_reload_acp() // acp_catalog.odin
 	models_refresh_maybe() // retries missing CLIs on background thread (rate-limited by MODEL_RETRY_SECS)
 	model_picker_open(model_catalog_slice(), model_selected_id())
 }
@@ -153,7 +153,7 @@ picker_cat_index :: proc(cat: []Model_Spec, id: string) -> int {
 
 @(private = "file")
 picker_tab_favorites :: proc() -> Picker_Tab {
-	return Picker_Tab{kind = .Favorites, logo = -1}
+	return Picker_Tab{kind = .Favorites, logo = .None}
 }
 
 @(private = "file")
@@ -163,6 +163,7 @@ picker_tab_provider :: proc(p: Agent_Provider) -> Picker_Tab {
 	case .Claude:      label = "Claude"
 	case .Codex:       label = "Codex"
 	case .Antigravity: label = "Antigravity"
+	case .Grok:       label = "Grok Build"
 	case .Acp:
 	}
 	return Picker_Tab{kind = .Provider, prov = p, label = label, logo = model_logo_for_provider(p)}
@@ -193,7 +194,7 @@ picker_tab_is_favorites :: proc(tab: Picker_Tab) -> bool {return tab.kind == .Fa
 picker_tabs_for :: proc(cat: []Model_Spec) -> (tabs: [PICKER_TABS_MAX]Picker_Tab, n: int) {
 	tabs[n] = picker_tab_favorites()
 	n += 1
-	for p in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
+	for p in ([4]Agent_Provider{.Claude, .Codex, .Antigravity, .Grok}) {
 		if !agent_defaults_enabled(p) do continue
 		if n >= PICKER_TABS_MAX do return
 		tabs[n] = picker_tab_provider(p)
@@ -309,8 +310,9 @@ picker_level_word :: proc(w: string) -> (Effort_Level, bool) {
 	case "med", "medium":     return .Medium, true
 	case "high":              return .High, true
 	case "xhigh", "extra":    return .XHigh, true
-	case "max":               return .Max, true
-	case "ultra":             return .Ultra, true
+	case "max":                   return .Max, true
+	case "ultra":                 return .Ultra, true
+	case "persistent", "persist": return .Persistent, true
 	}
 	return .Default, false
 }
@@ -318,7 +320,7 @@ picker_level_word :: proc(w: string) -> (Effort_Level, bool) {
 @(private = "file")
 picker_level_prefix :: proc(w: string) -> bool {
 	lw := strings.to_lower(w, context.temp_allocator)
-	for full in ([?]string{"default", "minimal", "low", "medium", "high", "xhigh", "extra", "max", "ultra"}) do if strings.has_prefix(full, lw) do return true
+	for full in ([?]string{"default", "minimal", "low", "medium", "high", "xhigh", "extra", "max", "ultra", "persistent"}) do if strings.has_prefix(full, lw) do return true
 	return false
 }
 
@@ -701,6 +703,14 @@ picker_tab_at :: proc(popup: Rect, cat: []Model_Spec, x, y: f32) -> (Picker_Tab,
 	return picker_tab_favorites(), false
 }
 
+// Open, or still fading out.
+model_picker_showing :: proc() -> bool {return g_picker.shown}
+
+model_picker_popup_rect :: proc(trigger: Rect, cat: []Model_Spec, width, height: f32) -> Rect {
+	w, h := model_picker_size(cat)
+	return anchor_popup(trigger, w, min(height - 80.0, h), width, height)
+}
+
 @(private = "file")
 picker_list_vp :: proc(popup: Rect, cat: []Model_Spec, efforts: bool) -> Rect {
 	top := popup.y + PICKER_PAD + PICKER_TABS_H + PICKER_PAD + PICKER_SEARCH_H + PICKER_PAD
@@ -1059,14 +1069,23 @@ model_picker_draw_popup :: proc(dl: ^Draw_List, popup, trigger: Rect, cat: []Mod
 		return false
 	}
 	p.shown = true
+	o := p.open.value
+	toward := popup.y + popup.h * 0.5 < trigger.y ? f32(1) : f32(-1) // slides out of the button
+	dy := (1 - o) * 4 * toward
 	start := dl.count
-	draw_surface(dl, popup, 3, 14.0, th, 2)
+	mp_glass := glass_enabled() && !glass_workspace_covered()
+	mp_tok: Glass_Token
+	if mp_glass {
+		shifted := Rect{popup.x, popup.y + dy, popup.w, popup.h}
+		mp_tok = glass_surface_begin(dl, GLASS_ID_MODEL_PICKER, shifted, 14.0, alpha = clamp(o, 0.0, 1.0), interactive = true)
+	} else {
+		draw_surface(dl, popup, 3, 14.0, th, 2)
+	}
 	old := clip_push(dl, popup)
 	anim |= draw_model_picker(dl, popup, cat, sel_id, mx, my, th, pt, dt)
 	dl.clip = old
-	o := p.open.value
-	toward := popup.y + popup.h * 0.5 < trigger.y ? f32(1) : f32(-1) // slides out of the button
-	picker_fade(dl, start, o, 0, (1 - o) * 4 * toward)
+	picker_fade(dl, start, o, 0, dy)
+	if mp_glass do glass_surface_end(dl, mp_tok)
 	return anim
 }
 
@@ -1100,7 +1119,7 @@ draw_picker_tabs :: proc(dl: ^Draw_List, popup: Rect, cat: []Model_Spec, mx, my:
 		col := (on || hov) ? th.text : th.text_muted
 		if picker_tab_is_favorites(tab) {
 			draw_ui_icon(dl, .Star_Filled, tx, ty, max(8.0, sz - 1.0), col)
-		} else if tab.logo >= 0 {
+		} else if tab.logo != .None {
 			logo_col := on ? agent_logo_tint(tab.logo, th) : (hov ? th.text : th.text_muted)
 			draw_agent_logo(dl, tab.logo, tx, ty, sz, logo_col)
 		} else {
@@ -1202,7 +1221,7 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		if m.provider == .Acp do m.efforts = acp_model_efforts(m.id)
 		chosen := m.id == sel_id
 		logo := m.provider == .Acp ? m.logo_id : model_logo_for_provider(m.provider)
-		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
+		if logo != .None do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
 		if chosen {
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)
 			right -= 20
@@ -1224,9 +1243,9 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 	case .Cli_Default:
 		pick_id := picker_pick(cat, r)
 		chosen := pick_id == sel_id
-		logo: i32 = model_logo_for_provider(r.prov)
+		logo := model_logo_for_provider(r.prov)
 		if r.prov == .Acp && r.mi >= 0 && r.mi < len(cat) do logo = cat[r.mi].logo_id
-		if logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
+		if logo != .None do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot || chosen ? agent_logo_tint(logo, th) : th.text_muted)
 		if chosen {
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)
 			right -= 20
@@ -1263,7 +1282,7 @@ draw_picker_row :: proc(dl: ^Draw_List, rr: Rect, cat: []Model_Spec, r: Picker_R
 		agent_lbl := cat[r.mi].label
 		if g_picker.tab.kind != .Acp do from = agent_lbl // Favorites: whose model it is
 		else if strings.equal_fold(from, agent_lbl) do from = ""
-		if logo := cat[r.mi].logo_id; logo >= 0 do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot ? agent_logo_tint(logo, th) : th.text_muted)
+		if logo := cat[r.mi].logo_id; logo != .None do draw_agent_logo(dl, logo, rr.x + 17, cy, 13.0, hot ? agent_logo_tint(logo, th) : th.text_muted)
 		chosen := base == cat[r.mi].id && r.sub.id == cur_sub
 		if chosen {
 			draw_check_icon(dl, right - 3, cy, th.text_secondary)

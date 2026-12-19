@@ -114,7 +114,7 @@ write_phone_model :: proc(
 	phone_json_str(sb, spec.id)
 	strings.write_string(sb, `,"label":`)
 	phone_json_str(sb, spec.label)
-	names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Antigravity = "gemini", .Acp = "acp"}
+	names := [Agent_Provider]string{.Claude = "claude", .Codex = "codex", .Antigravity = "gemini", .Grok = "grok", .Acp = "acp"}
 	fmt.sbprintf(sb, `,"provider":"%s","available":%v,"efforts":[`, names[spec.provider], avail)
 	lv: [16]Effort_Level
 	n := effort_options(spec, &lv)
@@ -159,7 +159,7 @@ phone_models :: proc(r: ^Phone_Request, res: ^Phone_Response) {
 		first := true
 		// Built-in providers: the Default row first (what Settings › Agents picks, or
 		// "Not selected"), then the provider's enabled models.
-		for p in ([3]Agent_Provider{.Claude, .Codex, .Antigravity}) {
+		for p in ([4]Agent_Provider{.Claude, .Codex, .Antigravity, .Grok}) {
 			if !agent_defaults_enabled(p) do continue
 			has := false
 			for &m in model_catalog_slice() do if m.provider == p && model_provider_status(p) != .Unavailable do has = true

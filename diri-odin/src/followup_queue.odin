@@ -73,8 +73,42 @@ daemon_remove_queued_at :: proc(d: ^Daemon, tidx: int, qidx: int) -> bool {
 	if tidx < 0 || tidx >= len(d.state.threads) do return false
 	th := &d.state.threads[tidx]
 	if qidx < 0 || qidx >= len(th.queued) do return false
+	journal_daemon_unqueued(d, th.id, &th.queued[qidx]) // thread_journal.odin
 	queued_message_destroy(&th.queued[qidx])
 	ordered_remove(&th.queued, qidx)
+	th.updated_at = diri_now_unix()
+	daemon_save_state(d)
+	daemon_broadcast_state(d)
+	return true
+}
+
+// Moves queued[qidx] one slot up (delta = -1) or down (delta = +1), keeping the steered-first
+// partition invariant intact so items send in the new order.
+queue_reorder_slice :: proc(queued: []Queued_Message, qidx, delta: int) -> bool {
+	if delta != -1 && delta != 1 do return false
+	if qidx < 0 || qidx >= len(queued) do return false
+	target := qidx + delta
+	if target < 0 || target >= len(queued) do return false
+	s_from := queued[qidx].steer
+	s_to := queued[target].steer
+	queued[qidx], queued[target] = queued[target], queued[qidx]
+	// Preserve slot steer priority so queue_slot's steered-first prefix invariant holds.
+	queued[qidx].steer = s_from
+	queued[target].steer = s_to
+	return true
+}
+
+daemon_reorder_queued :: proc(d: ^Daemon, tidx: int, queue_id: string, delta: int) -> bool {
+	if tidx < 0 || tidx >= len(d.state.threads) || len(queue_id) == 0 do return false
+	th := &d.state.threads[tidx]
+	qidx := -1
+	for &q, i in th.queued {
+		if q.id == queue_id {
+			qidx = i
+			break
+		}
+	}
+	if !queue_reorder_slice(th.queued[:], qidx, delta) do return false
 	th.updated_at = diri_now_unix()
 	daemon_save_state(d)
 	daemon_broadcast_state(d)
@@ -218,10 +252,12 @@ QUEUE_PT    :: f32(13.0)
 QUEUE_CAP   :: f32(12.0)
 
 Composer_Queue_Row_Hit :: struct {
-	queue_idx: int,
-	row_r:     Rect,
-	steer_r:   Rect, // "Send now" / "Send first"
-	remove_r:  Rect,
+	queue_idx:   int,
+	row_r:       Rect,
+	steer_r:     Rect, // "Send now" / "Send first"
+	move_up_r:   Rect,
+	move_down_r: Rect,
+	remove_r:    Rect,
 }
 
 Composer_Followup_Hit :: struct {
@@ -341,15 +377,29 @@ draw_composer_queue_tray :: proc(
 	when ODIN_TEST do still = !g_queue_motion
 
 	h := composer_queue_tray_height(n)
-	tray_r := Rect{comp_r.x + QUEUE_INSET, comp_r.y - h, max(120.0, comp_r.w - QUEUE_INSET * 2), h}
+	tray_glass := glass_enabled() && !glass_workspace_covered()
+	tray_gap: f32 = tray_glass ? 8.0 : 0.0
+	tray_inset: f32 = tray_glass ? 4.0 : QUEUE_INSET
+	tray_r := Rect{comp_r.x + tray_inset, comp_r.y - h - tray_gap, max(120.0, comp_r.w - tray_inset * 2), h}
 	if out_hit != nil do out_hit.tray_r = tray_r
 
-	// Its lower end runs under the composer, which is drawn after it.
-	under := Rect{tray_r.x, tray_r.y, tray_r.w, h + 18.0}
-	clip0 := clip_push(dl, Rect{under.x, under.y, under.w, h + 1.0})
-	defer dl.clip = clip0
+	qt_tok: Glass_Token
+	clip0 := dl.clip
 	fill := composer_box_fill(th, true)
-	draw_rect(dl, under, fill, 14.0, th.border, 1.0)
+	if tray_glass {
+		tray_rad := min(18.0, h * 0.5)
+		qt_tok = glass_surface_begin(dl, GLASS_ID_QUEUE_TRAY, tray_r, tray_rad, interactive = true, merge_group = 1)
+		clip0 = clip_push(dl, tray_r)
+	} else {
+		// Its lower end runs under the composer, which is drawn after it.
+		under := Rect{tray_r.x, tray_r.y, tray_r.w, h + 18.0}
+		clip0 = clip_push(dl, Rect{under.x, under.y, under.w, h + 1.0})
+		draw_rect(dl, under, fill, 14.0, th.border, 1.0)
+	}
+	defer {
+		dl.clip = clip0
+		if tray_glass do glass_surface_end(dl, qt_tok)
+	}
 
 	list := Rect{tray_r.x, tray_r.y + QUEUE_PAD, tray_r.w, h - QUEUE_PAD * 2}
 	text_x := tray_r.x + 14.0
@@ -391,18 +441,49 @@ draw_composer_queue_tray :: proc(
 		if hov || shift > 0 do draw_rect(dl, row_r, th.hover_fill, 8.0)
 
 		right := row_r.x + row_r.w - 4.0
-		rem_r, act_r: Rect
+		rem_r, up_r, down_r, up_hit, down_hit, act_r: Rect
+		icons_left := right
 		if hov {
 			rem_r = Rect{right - 22.0, row_r.y + 3.0, 22.0, 22.0}
 			xhov := rect_contains(rem_r, mx, my)
 			if xhov do draw_rect(dl, rem_r, th.active_fill, 6.0)
 			draw_ui_icon(dl, .X_Close, rem_r.x + 11.0, rem_r.y + 11.0, 11.0, xhov ? th.text : th.text_muted)
+			icons_left = rem_r.x
+
+			if n >= 2 {
+				can_down := i + 1 < n
+				down_r = Rect{rem_r.x - 24.0, row_r.y + 3.0, 22.0, 22.0}
+				dhov := can_down && rect_contains(down_r, mx, my)
+				if dhov do draw_rect(dl, down_r, th.active_fill, 6.0)
+				dcol := dhov ? th.text : th.text_muted
+				if !can_down do dcol[3] *= 0.30
+				draw_ui_icon(dl, .Chevron_Down, down_r.x + 11.0, down_r.y + 11.0, 11.5, dcol)
+				if can_down {
+					down_hit = down_r
+					tip_hov(dhov, down_r, tr(loc, .Queue_Move_Down))
+				}
+
+				can_up := i > 0
+				up_r = Rect{down_r.x - 22.0, row_r.y + 3.0, 22.0, 22.0}
+				uhov := can_up && rect_contains(up_r, mx, my)
+				if uhov do draw_rect(dl, up_r, th.active_fill, 6.0)
+				ucol := uhov ? th.text : th.text_muted
+				if !can_up do ucol[3] *= 0.30
+				draw_ui_icon(dl, .Chevron_Up, up_r.x + 11.0, up_r.y + 11.0, 11.5, ucol)
+				if can_up {
+					up_hit = up_r
+					tip_hov(uhov, up_r, tr(loc, .Queue_Move_Up))
+				}
+
+				icons_left = up_r.x
+			}
 		}
 		// Stopped: the one thing left to decide is in sight without pointing at anything.
 		if act, ok := queue_row_action(q, i, comp); ok && (hov || (st.held && i == 0)) {
 			s := tr(loc, act)
 			w := measure_text(s, QUEUE_CAP) + 16.0
-			act_r = Rect{right - 26.0 - w, row_r.y + 3.0, w, 22.0}
+			act_right := hov ? icons_left - 4.0 : right - 26.0
+			act_r = Rect{act_right - w, row_r.y + 3.0, w, 22.0}
 			if hov && rect_contains(act_r, mx, my) do draw_rect(dl, act_r, th.active_fill, 6.0)
 			draw_text_centered_y(dl, s, act_r.x + 8.0, act_r, QUEUE_CAP, th.text)
 		}
@@ -410,12 +491,19 @@ draw_composer_queue_tray :: proc(
 		pv := q.prompt
 		if nl := strings.index_byte(pv, '\n'); nl >= 0 do pv = strings.trim_space(pv[:nl])
 		if len(q.attachments) > 0 do pv = fmt.tprintf("%s  +%d", pv, len(q.attachments))
-		end := act_r.w > 0 ? act_r.x : (rem_r.w > 0 ? rem_r.x : row_r.x + row_r.w)
+		end := act_r.w > 0 ? act_r.x : (hov ? icons_left : row_r.x + row_r.w)
 		draw_text_ellipsized(dl, pv, text_x, row_r, max(20.0, end - 8.0 - text_x), QUEUE_PT, hov ? th.text : th.text_secondary)
 
 		// A row on the move takes no click: a double click would act on the one that slid in.
 		if out_hit != nil && !moving && out_hit.row_count < len(out_hit.rows) {
-			out_hit.rows[out_hit.row_count] = {queue_idx = i, row_r = rect_intersect(row_r, list), steer_r = act_r, remove_r = rem_r}
+			out_hit.rows[out_hit.row_count] = {
+				queue_idx   = i,
+				row_r       = rect_intersect(row_r, list),
+				steer_r     = act_r,
+				move_up_r   = up_hit,
+				move_down_r = down_hit,
+				remove_r    = rem_r,
+			}
 			out_hit.row_count += 1
 		}
 	}

@@ -41,6 +41,7 @@ Event_Kind :: enum i32 {
 // .phase on a .Key_Down (platform.h DIRI_KEY_PHASE_*). 0: no release will follow (a menu item clicked).
 KEY_PHASE_HELD :: i32(1)
 KEY_PHASE_REPEAT :: i32(2)
+KEY_PHASE_MOD_RELEASE :: i32(4) // .Key_Up with key = .Unknown when Ctrl is released (mru_switcher.odin)
 
 Key_Code :: enum i32 {
 	Unknown   = 0,
@@ -95,6 +96,7 @@ Key_Code :: enum i32 {
 	S         = 50,
 	Menu_Welcome = 44, // Help › Welcome to Diri
 	Menu_Whats_New = 51, // Help › What's New (whats_new.odin)
+	Period = 52,
 }
 
 MOD_SHIFT :: u32(1)
@@ -204,6 +206,7 @@ Frame_Fn :: #type proc "c" (
 // macOS, src/plat/ (with daemon_posix.c or daemon_win32.c) on Linux and Windows.
 // What only macOS has so far. Elsewhere the control isn't drawn (src/plat/plat_stubs.c is the list).
 HAS_BROWSER      :: ODIN_OS == .Darwin
+HAS_PHONE_PANE   :: ODIN_OS == .Darwin // native Phone pane (iOS Simulator + iPhone Mirroring)
 HAS_VOICE        :: ODIN_OS == .Darwin // dictation, and replies read aloud
 HAS_COMPUTER_USE :: ODIN_OS == .Darwin
 HAS_PHONE        :: ODIN_OS == .Darwin // the pairing code
@@ -235,7 +238,17 @@ link_opens_in_background :: proc(mods: u32) -> bool {
 	return ODIN_OS == .Darwin && (mods & MOD_CMD) != 0
 }
 
+// Tests read the address a click would have opened here; nothing opens on the developer's Mac.
+g_test_opened_link: struct {
+	buf: [1024]u8,
+	n:   int,
+}
+
 open_clicked_link :: proc(url: string, mods: u32) {
+	when ODIN_TEST {
+		g_test_opened_link.n = copy(g_test_opened_link.buf[:], url)
+		return
+	}
 	c_url := strings.clone_to_cstring(url, context.temp_allocator)
 	when ODIN_OS == .Darwin {
 		if link_opens_in_background(mods) {
@@ -266,7 +279,8 @@ when NATIVE_PLATFORM {
 	@(default_calling_convention = "c")
 	foreign platform_lib {
 		diri_os_run        :: proc(title: cstring, width, height: i32, frame_fn: Frame_Fn) ---
-		diri_os_shape_text :: proc(utf8: rawptr, utf8_len: i32, size_pt: f32, font_style: i32, out_glyphs: [^]Shaped_Glyph, max_glyphs: i32, out_width: ^f32) -> i32 ---
+		diri_os_warm_gfx   :: proc() --- // Windows only: starts making the graphics device on its own thread
+		diri_os_shape_text :: proc(utf8: rawptr, utf8_len: i32, size_pt: f32, font_style: i32, origin_x: f32, out_glyphs: [^]Shaped_Glyph, max_glyphs: i32, out_width: ^f32) -> i32 ---
 		diri_os_line_height :: proc(size_pt: f32, font_style: i32) -> f32 ---
 		diri_os_set_terminal_font :: proc(family: cstring) ---
 		diri_os_set_code_font :: proc(family: cstring) ---
@@ -325,6 +339,7 @@ when NATIVE_PLATFORM {
 		diri_os_media_time       :: proc() -> f64 ---
 		diri_os_frame_time       :: proc() -> f64 ---
 		diri_os_pixel_scale      :: proc() -> f32 ---
+		diri_os_atlas_gen        :: proc() -> u32 ---
 		diri_os_headless_images_async :: proc() ---
 		diri_os_headless_images_hold  :: proc(on: bool) --- // images stay "loading" until it is off again
 		diri_os_headless_gpu_ms  :: proc(quad_count: i32, logical_w, logical_h, sx, sy, sw, sh: f32, reps: i32) -> f64 ---
@@ -386,8 +401,19 @@ when NATIVE_PLATFORM {
 		diri_os_image_gen     :: proc() -> u32 --- // changes whenever an image finishes loading
 		diri_os_image_slot    :: proc(url: cstring, out_w, out_h, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
 		diri_os_zoom_image    :: proc(path: cstring, out_w, out_h: ^f32) -> i32 --- // attachment_zoom.odin; nil releases
-		diri_os_image_frames     :: proc(path: cstring, out_delays_ms: [^]f32, cap: i32) -> i32 --- // whats_new.odin: 1 = still, 0 = not known yet
-		diri_os_image_show_frame :: proc(path: cstring, idx: i32) -> i32 --- // the frame in the atlas now
+		diri_os_image_frames      :: proc(path: cstring, out_delays_ms: [^]f32, cap: i32) -> i32 --- // whats_new.odin: 1 = still, 0 = not known yet
+		diri_os_image_show_frame  :: proc(path: cstring, idx: i32) -> i32 --- // the frame in the atlas now
+		diri_os_image_update_rgba :: proc(key: cstring, rgba: [^]u8, w, h: i32, out_u0, out_v0, out_u1, out_v1: ^f32) -> i32 ---
+
+		// Native Phone pane bridge (phone_pane_bridge.m)
+		diri_os_phone_list_windows   :: proc(out_json: [^]u8, cap: i32) -> i32 ---
+		diri_os_phone_capture_window :: proc(wid: u32, crop_x, crop_y, crop_w, crop_h: f32, out_rgba: [^]u8, max_bytes: i32, out_w, out_h: ^i32, prev_hash: u64, out_hash: ^u64) -> i32 ---
+		diri_os_phone_decode_bytes   :: proc(bytes: [^]u8, byte_len: i32, out_rgba: [^]u8, max_bytes: i32, out_w, out_h: ^i32, prev_hash: u64, out_hash: ^u64) -> i32 ---
+		diri_os_phone_save_crop_png  :: proc(rgba: [^]u8, w, h: i32, nx, ny, nw, nh: f32, out_path: cstring) -> bool ---
+		diri_os_phone_post_click     :: proc(wid: u32, wx_norm, wy_norm: f32) -> bool ---
+		diri_os_phone_post_swipe     :: proc(wid: u32, x0_norm, y0_norm, x1_norm, y1_norm: f32, duration_ms: i32) -> bool ---
+		diri_os_phone_post_text      :: proc(wid: u32, utf8: cstring) -> bool ---
+		diri_os_phone_post_shortcut  :: proc(wid: u32, keycode: u16, mod_flags: u32) -> bool ---
 
 		// Native AVPlayer -> Metal video bridge (video_bridge.m)
 		diri_os_video_open        :: proc(path: cstring) -> bool ---
@@ -395,6 +421,7 @@ when NATIVE_PLATFORM {
 		diri_os_video_set_playing :: proc(playing: bool) ---
 		diri_os_video_seek_ms     :: proc(ms: f64) ---
 		diri_os_video_set_rate    :: proc(rate: f32) ---
+		diri_os_video_set_muted   :: proc(muted: bool) ---
 		diri_os_video_poll        :: proc(out_time_ms, out_dur_ms: ^f64, out_w, out_h: ^f32, out_playing: ^bool) -> bool ---
 		diri_os_reveal_in_finder  :: proc(path: cstring) ---
 
@@ -475,6 +502,7 @@ when NATIVE_PLATFORM {
 		diri_fd_set_blocking       :: proc(fd: i32, blocking: i32) ---
 		diri_fd_write_all          :: proc(fd: i32, buf: [^]u8, len: i32) -> i32 ---
 		diri_fd_poll               :: proc(fds: [^]i32, count: i32, timeout_ms: i32, out_ready: [^]u8) -> i32 ---
+		diri_stdio_fd              :: proc(which: i32) -> i32 --- // 0 stdin (pollable), 1 stdout, 2 stderr; -1 none
 		diri_spawn_detached_daemon :: proc(exe, log_path, sock_path, state_path, started_by: cstring) -> i32 --- // exe nil = self
 		diri_log_timestamp         :: proc(buf: [^]u8, cap: i32) -> i32 --- // daemon_life.odin
 		diri_log_format_time       :: proc(unix_s, off_s: i64, buf: [^]u8, cap: i32) -> i32 ---
@@ -485,6 +513,12 @@ when NATIVE_PLATFORM {
 		diri_proc_kill_group       :: proc(pid: i32) ---
 		diri_proc_stop_owned       :: proc(pid: i32) -> i32 ---
 		diri_atomic_write_file     :: proc(path: cstring, data: [^]u8, len: i32) -> i32 ---
+		diri_atomic_write_file_keep_prev :: proc(path: cstring, data: [^]u8, len: i32) -> i32 --- // store_file.odin
+		diri_file_keep_prev        :: proc(path: cstring) --- // store_file.odin
+		diri_proc_start_us         :: proc(pid: i32) -> i64 --- // agents_live.odin
+		diri_proc_kill_group_hard  :: proc(pid: i32) ---
+		diri_awake_ms              :: proc() -> i64 --- // daemon_watchdog.odin
+		diri_lock_file_wait        :: proc(path: cstring, wait_ms: i32) -> i32 --- // daemon_run
 		diri_unlink_file           :: proc(path: cstring) ---
 		diri_now_unix              :: proc() -> i64 ---
 		diri_open_append_0600      :: proc(path: cstring) -> i32 ---
@@ -610,7 +644,18 @@ Draw_List :: struct {
 	fade:  Scroll_Fade, // active scroll-edge mask, stamped like clip (scroll_fade.odin)
 }
 
+// Counts every quad handed to the draw list and each frame's scratch memory, for tests and
+// `--bench hotpath`; compiled out of the app.
+DRAW_STATS :: #config(DIRI_DRAW_STATS, ODIN_TEST)
+when DRAW_STATS {
+	@(thread_local)
+	g_draw_pushed: int
+	@(thread_local)
+	g_frame_temp: int
+}
+
 draw_push :: proc(dl: ^Draw_List, q: Quad) {
+	when DRAW_STATS do g_draw_pushed += 1
 	if dl.count >= dl.cap do return
 	// Completely culled by an empty clip intersection (e.g. scrolled above header or below composer!)
 	if dl.clip.w < 0 || dl.clip.h < 0 do return
@@ -731,7 +776,7 @@ measure_text :: proc(text: string, size_pt: f32, style: Font_Style = .Regular) -
 	if len(text) == 0 do return 0
 	if inline_has_tok(text) do return inline_measure(text, size_pt, style) // an image in the text (inline_images.odin)
 	w: f32 = 0
-	diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), nil, 0, &w)
+	diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), 0, nil, 0, &w)
 	return w
 }
 
@@ -749,7 +794,7 @@ draw_text :: proc(
 	if inline_has_tok(text) do return inline_draw(dl, text, x, baseline_y, size_pt, color, style) // inline_images.odin
 	glyphs: [256]Shaped_Glyph = --- // 8 KB: clearing it cost more than a cached word
 	w: f32 = 0
-	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), raw_data(glyphs[:]), len(glyphs), &w)
+	n := diri_os_shape_text(raw_data(text), i32(len(text)), size_pt, i32(style), x, raw_data(glyphs[:]), len(glyphs), &w)
 	for i in 0 ..< n {
 		g := glyphs[i]
 		if g.u0 < -0.5 {

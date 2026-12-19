@@ -153,7 +153,7 @@ test_pi_models_probe_parse_and_catalog :: proc(t: ^testing.T) {
 	ids := make([dynamic]string, 0, 4, context.temp_allocator)
 	for e in entries do append(&ids, e.id)
 	testing.expect(t, slice.contains(ids[:], "acp:pi"), "pi detected in catalog")
-	testing.expect_value(t, acp_logo_for_model("acp:pi"), i32(2))
+	testing.expect_value(t, acp_logo_for_model("acp:pi"), Logo_Kind.Pi)
 	testing.expect_value(t, acp_label_for_model("acp:pi"), "Pi")
 }
 
@@ -307,7 +307,7 @@ test_pi_visual_screenshots :: proc(t: ^testing.T) {
 	append(&per[.Claude], Model_Entry{id = "claude-opus-4-6", label = "Claude Opus 4.6", short = "Opus 4.6", provider = .Claude, listed = true, efforts = {.Low, .Medium, .High, .Max}})
 	append(&per[.Codex], Model_Entry{id = "gpt-5.3-codex", label = "GPT-5.3 Codex", short = "Codex", provider = .Codex, listed = true, efforts = {.Low, .Medium, .High, .XHigh}})
 	append(&per[.Acp], Model_Entry{id = "acp:pi", label = "Pi", short = "Pi", provider = .Acp, listed = true})
-	st := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Ok, .Antigravity = .Unavailable, .Acp = .Ok}
+	st := [Agent_Provider]Model_Provider_Status{.Claude = .Ok, .Codex = .Ok, .Antigravity = .Unavailable, .Grok = .Unavailable, .Acp = .Ok}
 	vis_bank := model_bank_build(&per, st, diri_now_unix(), context.temp_allocator)
 	models_bank_publish(vis_bank)
 	defer models_bank_publish(prev_bank)

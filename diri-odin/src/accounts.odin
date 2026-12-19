@@ -18,8 +18,8 @@ import "core:sync"
 //   ~/.codex/auth.json (Codex reads it once per launch). Switching away first saves the live file
 //   back to its own slot when it still belongs to that account (Codex refreshes tokens in place).
 // - Antigravity (agy): the same slot per login for antigravity-oauth-token, swapping the live file.
-// - Grok: the same slot per login for auth.json (GROK_HOME during `grok login`), swapping
-//   ~/.grok/auth.json so Grok chats and terminals use the chosen OAuth login.
+// - Grok: the same slot per login for auth.json, run with GROK_AUTH_PATH at the slot so
+//   Grok chats and terminals use the chosen login without touching ~/.grok/auth.json.
 // Odin starts a fresh CLI process per chat turn, so switching the active account moves every open
 // session on its next turn; paused sessions of that agent continue at once.
 //
@@ -72,17 +72,19 @@ account_provider_from_agent :: proc(p: Agent_Provider) -> (Account_Provider, boo
 	case .Claude: return .Claude, true
 	case .Codex:  return .Codex, true
 	case .Antigravity: return .Antigravity, true
+	case .Grok:   return .Grok, true
 	}
 	return .Claude, false
 }
 
-// Native provider for a login group, for host assignment and remote credential sync. ACP agents
-// (including Grok) are not part of the remote sync path.
+// Native provider for a login group, for host assignment and remote credential sync. OpenCode,
+// Muse and MiniMax are ACP agents and are not part of the remote sync path.
 account_provider_to_agent :: proc(p: Account_Provider) -> (Agent_Provider, bool) {
 	#partial switch p {
 	case .Claude: return .Claude, true
 	case .Codex:  return .Codex, true
 	case .Antigravity: return .Antigravity, true
+	case .Grok:   return .Grok, true
 	}
 	return .Acp, false
 }
@@ -542,26 +544,55 @@ accounts_minimax_slot_identity :: proc(s: ^Accounts_Store, a: ^Account) -> (emai
 	return
 }
 
-// Grok auth.json: `{scope: {key, auth_mode, user_id, email, ...}}` (or one credential in an
-// older file). Only the email and user id are returned, never the token in `key`.
-accounts_grok_identity :: proc(data: []u8) -> (email, ident: string, ok: bool) {
+// Grok Build auth.json (~/.grok/auth.json or ~/.cursor/sdk/auth.json):
+// extracts stable account identity and email without ever exposing secrets.
+accounts_grok_identity :: proc(data: []u8) -> (ident, email: string) {
 	val, err := json.parse(data, allocator = context.temp_allocator)
 	if err != .None do return
-	root, is_o := val.(json.Object)
-	if !is_o do return
+	root, ok := val.(json.Object)
+	if !ok do return
+	// Cursor SDK auth.json shape: {"apiKey": "...", "email": "..."}
+	if len(json_obj_str(root, "apiKey", "")) > 0 {
+		email = json_obj_str(root, "email", "")
+		ident = len(email) > 0 ? email : "cursor-sdk"
+		return
+	}
+	// One credential at the root of older files: {"key": "...", "email": "...", "user_id": "..."}
 	if len(json_obj_str(root, "key", "")) > 0 {
-		return json_obj_str(root, "email", ""), json_obj_str(root, "user_id", ""), true
+		email = json_obj_str(root, "email", "")
+		ident = json_obj_str(root, "user_id", json_obj_str(root, "principal_id", ""))
+		if len(ident) == 0 do ident = email
+		return
 	}
-	for _, v in root {
-		o, is_oo := v.(json.Object)
-		if !is_oo do continue
-		if len(json_obj_str(o, "key", "")) == 0 do continue
-		ok = true
-		if em := json_obj_str(o, "email", ""); len(em) > 0 do email = em
-		if id := json_obj_str(o, "user_id", ""); len(id) > 0 do ident = id
-		if len(email) > 0 do break
+	// Grok CLI auth.json shape: {"https://auth.x.ai::client": {"key":"...", "email":"...", "user_id":"..."}}
+	best_xai := false
+	for map_k, entry_v in root {
+		eo, is_eo := entry_v.(json.Object)
+		if !is_eo || len(json_obj_str(eo, "key", "")) == 0 do continue
+		issuer := json_obj_str(eo, "oidc_issuer", map_k)
+		is_xai := strings.has_prefix(issuer, "https://auth.x.ai")
+		uid := json_obj_str(eo, "user_id", json_obj_str(eo, "principal_id", ""))
+		em := json_obj_str(eo, "email", "")
+		if len(em) == 0 || len(uid) == 0 {
+			for tok_k in ([2]string{"id_token", "key"}) {
+				jwt := json_obj_str(eo, tok_k, "")
+				parts := strings.split(jwt, ".", context.temp_allocator)
+				if len(parts) < 2 do continue
+				pv, perr := json.parse(acc_b64url(parts[1]), allocator = context.temp_allocator)
+				if perr != .None do continue
+				if po, is_o := pv.(json.Object); is_o {
+					if len(em) == 0 do em = json_obj_str(po, "email", "")
+					if len(uid) == 0 do uid = json_obj_str(po, "sub", "")
+				}
+			}
+		}
+		id_cand := len(uid) > 0 ? uid : (len(em) > 0 ? em : map_k)
+		if len(ident) == 0 || (is_xai && !best_xai) {
+			ident = id_cand
+			email = em
+			best_xai = is_xai
+		}
 	}
-	if len(ident) == 0 do ident = email
 	return
 }
 
@@ -964,8 +995,8 @@ accounts_refresh :: proc(s: ^Accounts_Store) -> (changed: bool) {
 			}
 		case .Grok:
 			if data, ok := accounts_grok_slot_auth(s, &a); ok {
-				em, id, gok := accounts_grok_identity(data)
-				if gok {
+				id, em := accounts_grok_identity(data)
+				if len(id) > 0 || len(em) > 0 {
 					has = true
 					email = em
 					if len(id) > 0 && id != a.ident {
@@ -1554,6 +1585,11 @@ accounts_apply_argv :: proc(s: ^Accounts_Store, p: Agent_Provider, argv: ^[dynam
 		accounts_prepare_antigravity_slot(s, a)
 		slot := fmt.tprintf("ANTIGRAVITY_APP_DATA_DIR=%s", accounts_slot_dir(s, a))
 		inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring("AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1", context.temp_allocator), strings.clone_to_cstring(slot, context.temp_allocator))
+	} else if a.provider == .Grok {
+		if _, good := accounts_grok_slot_auth(s, a); good {
+			env := fmt.tprintf("GROK_AUTH_PATH=%s/auth.json", accounts_slot_dir(s, a))
+			inject_at(argv, 0, cstring("/usr/bin/env"), strings.clone_to_cstring(env, context.temp_allocator))
+		}
 	}
 	return a.id
 }

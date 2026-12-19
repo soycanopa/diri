@@ -51,8 +51,10 @@ Mcpx_Service :: struct {
 	dirty:     bool,               // atomic: an "mcpx" event is due
 	open_url:  string,             // a sign-in page for the app to open
 	notice:    string,             // a sign-in that failed, in words
-	activity:  [dynamic]Mcpx_Activity,
-	gw:        Mcpx_Gateway,
+	activity:          [dynamic]Mcpx_Activity,
+	refresh_states:    [dynamic]Mcpx_Refresh_State, // proactive OAuth refresh scheduling & backoff (mcpx_oauth.odin)
+	last_refresh_scan: i64,                         // unix seconds of last proactive refresh scan
+	gw:                Mcpx_Gateway,
 }
 
 g_mcpx: Mcpx_Service
@@ -89,6 +91,8 @@ mcpx_shutdown :: proc() {
 	mcpx_chain_destroy(&s.chain)
 	for &a in s.activity do activity_destroy(&a)
 	delete(s.activity)
+	for &rs in s.refresh_states do delete(rs.server_id)
+	delete(s.refresh_states)
 	delete(s.open_url)
 	delete(s.notice)
 	sync.mutex_unlock(&s.mu)
@@ -97,7 +101,7 @@ mcpx_shutdown :: proc() {
 	delete(s.dir)
 	delete(s.diri_sock)
 	// The upstream records stay: a reader thread may still hold one.
-	s.cfg, s.secrets, s.flows, s.activity, s.open_url, s.notice, s.dir, s.diri_sock = {}, {}, nil, nil, "", "", "", ""
+	s.cfg, s.secrets, s.flows, s.activity, s.refresh_states, s.last_refresh_scan, s.open_url, s.notice, s.dir, s.diri_sock = {}, {}, nil, nil, nil, 0, "", "", "", ""
 	s.main_r, s.main_w = -1, -1
 	s.loaded = false
 }
@@ -145,7 +149,10 @@ mcpx_daemon_tick :: proc(d: ^Daemon) {
 		daemon_broadcast_line(d, strings.to_string(sb))
 		delete(url)
 	}
-	if was_dirty do daemon_broadcast_line(d, mcpx_state_event())
+	if was_dirty {
+		daemon_broadcast_line(d, mcpx_state_event())
+		setup_cards_reconcile_mcp(d)
+	}
 }
 
 // ── The gateway's key and the tokens agents get ──────────────────────────────
@@ -507,6 +514,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 			break
 		}
 		mcpx_secret_remove(&s.secrets, id)
+		mcpx_refresh_state_clear_locked(s, id)
 		save_cfg()
 		save_secrets()
 		sync.mutex_unlock(&s.mu)
@@ -537,6 +545,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 		id := json_obj_str(obj, "id")
 		sync.mutex_lock(&s.mu)
 		if sec := mcpx_secret_for(&s.secrets, id); sec != nil do mcpx_token_destroy(&sec.token)
+		mcpx_refresh_state_clear_locked(s, id)
 		save_secrets()
 		sync.mutex_unlock(&s.mu)
 		reset_id = strings.clone(id, context.temp_allocator)
@@ -586,6 +595,7 @@ mcpx_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: json.
 	if any do _ = mcpx_gateway_start()
 	if d.prewarm.active do prewarm_clear(d) // it was started with the old list
 	daemon_broadcast_line(d, mcpx_state_event())
+	setup_cards_reconcile_mcp(d)
 	return true
 }
 

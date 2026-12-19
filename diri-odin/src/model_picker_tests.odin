@@ -345,8 +345,8 @@ test_model_picker_tabs_and_favorites_rows :: proc(t: ^testing.T) {
 		{id = "claude-opus-5-5", label = "Claude Opus 5.5", provider = .Claude},
 		{id = "gpt-5.4", label = "GPT-5.4", provider = .Codex},
 		{id = "gemini-4-neon-high", label = "Gemini 4 Neon", provider = .Antigravity},
-		{id = "acp:pickfavtest", label = "PickFav", provider = .Acp, logo_id = -1},
-		{id = "acp:grok-build", label = "Grok", provider = .Acp, logo_id = 15},
+		{id = "acp:pickfavtest", label = "PickFav", provider = .Acp, logo_id = .None},
+		{id = "acp:grok-build", label = "Grok", provider = .Acp, logo_id = .Grok},
 	}
 	claude_tab := picker_provider_tab_test(.Claude)
 	codex_tab := picker_provider_tab_test(.Codex)
@@ -361,7 +361,7 @@ test_model_picker_tabs_and_favorites_rows :: proc(t: ^testing.T) {
 		testing.expect(t, picker_tab_eq_test(tabs[0], fav_tab), "Favorites is first")
 		testing.expect(t, picker_tab_eq_test(tabs[1], claude_tab) && picker_tab_eq_test(tabs[2], codex_tab) && picker_tab_eq_test(tabs[3], anti_tab), "built-in providers follow")
 		testing.expect(t, picker_tab_eq_test(tabs[4], pick_tab) && picker_tab_eq_test(tabs[5], grok_tab), "ACP agents get their own tabs")
-		testing.expect(t, tabs[5].logo == 15 && tabs[4].logo == -1, "ACP tab carries the agent logo")
+		testing.expect(t, tabs[5].logo == .Grok && tabs[4].logo == .None, "ACP tab carries the agent logo")
 	}
 	claude_rows := picker_rows_for(cat[:], "", claude_tab)
 	testing.expect(t, len(claude_rows) >= 2 && claude_rows[0].kind == .Cli_Default && claude_rows[0].prov == .Claude, "Default row sits on top of a provider tab")

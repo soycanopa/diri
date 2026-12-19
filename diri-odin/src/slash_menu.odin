@@ -67,7 +67,7 @@ slash_build_candidates :: proc(items: []Agent_Command, query: string, out: []Men
 	for k in 0 ..< n {
 		it := &items[hits[k].idx]
 		c := &out[k]
-		c^ = Mention_Candidate{kind = .Command, is_command = true, score = hits[k].score}
+		c^ = Mention_Candidate{payload = Mention_Command{}, score = hits[k].score}
 		h := strings.concatenate({"/", it.name}, context.temp_allocator)
 		c.handle_len = min(len(h), len(c.handle_buf))
 		copy(c.handle_buf[:c.handle_len], h[:c.handle_len])
@@ -100,7 +100,12 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 		mention_popup_close(st)
 		return true
 	}
-	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != start do st.selected = 0
+	if !st.open || string(st.query_buf[:st.query_len]) != q || st.trigger_start != start {
+		st.selected = 0
+		st.scroll_y = 0
+		st.ensure_visible = true
+		st.key_nav = false
+	}
 	st.open = true
 	st.trigger_start = start
 	st.trigger_end = clamp(cursor_byte, 0, len(text))
@@ -109,7 +114,7 @@ slash_popup_sync :: proc(st: ^Mention_Popup_State, text: string, cursor_byte: in
 	st.query_len = qn
 	st.candidate_count = cnt
 	st.selected = clamp(st.selected, 0, cnt - 1)
-	st.open_sp.target = 1.0
+	st.open_sp = spring_init(1.0)
 	return true
 }
 
@@ -138,7 +143,6 @@ slash_apply_completion :: proc(f: ^Text_Field, st: ^Mention_Popup_State, idx: in
 	f.cursor = min(n, s0 + len(name) + 1)
 	f.cursor_active = true
 	f.sel_anchor = -1
-	f.select_all = false
 	f.marked_len = 0
 	f.stick_bottom = true
 	mention_popup_close(st)

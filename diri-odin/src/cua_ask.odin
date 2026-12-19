@@ -45,6 +45,7 @@ cua_ask_agent_name :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
 	case .Antigravity: return "Antigravity"
+	case .Grok:   return "Grok Build"
 	case .Acp:    return "The agent"
 	}
 	return "The agent"
@@ -168,8 +169,8 @@ cua_ask_deny_label :: proc(a: ^Tool_Approval) -> string {
 
 // Called before the decision goes to the daemon: "Set up" opens the guided Computer Use
 // onboarding flow right on the needed step (Browser or Mac apps) instead of stranding the user.
-cua_ask_on_decide :: proc(a: ^Tool_Approval, decision: string) {
-	if a == nil || decision != "allow" do return
+cua_ask_on_decide :: proc(a: ^Tool_Approval, decision: Approval_Decision) {
+	if a == nil || decision != .Allow do return
 	w := g_app.win_w > 0 ? g_app.win_w : 1280
 	h := g_app.win_h > 0 ? g_app.win_h : 800
 	if a.tool == CUA_SETUP_TOOL {

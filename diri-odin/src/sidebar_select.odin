@@ -15,11 +15,14 @@ import "core:testing"
 //                session (Diri 1.0 sidebar_click), so ⌘-clicking one other row selects two
 //   ⇧-click      range from the anchor (else the open session) in visible order, across project folders;
 //                ⌘⇧ adds the range to the selection
-//   ⇧↑ / ⇧↓      moves the far end of that range; ⌘A selects every visible row; Esc clears
+//   ⇧↑ / ⇧↓      moves the far end of that range; Esc clears
+//   ⌘A           with rows selected, selects every visible row; with none it belongs to the text
 //   ⌫ / ⌘⌫       settles the selection (already settled rows are closed instead); one ⌘Z undoes it
 //
 // The keys act only while the sidebar has focus: from a press on one of its rows until a press
-// elsewhere or typed text. A lone ⌫ never reaches past a terminal or a composer with text in it.
+// elsewhere, typed text, or a key that edits the text instead (sbsel_handle_key). Opening a session is
+// a press on a row too, so until rows are selected on purpose the text has first claim on ⌘A, ⌫ and
+// ⇧↑ ⇧↓. A lone ⌫ never reaches past a terminal or a composer with text in it.
 // Bulk actions reuse the single-row procedures, so their semantics stay identical.
 
 Sbsel_Id :: struct {
@@ -375,15 +378,30 @@ sbsel_marks :: proc(app: ^App_State) {
 	fp := u64(app.agent_count) | u64(app.sbg.fp_struct) << 8
 	if st.mark_ver == st.ver && st.mark_n == app.agent_count && st.mark_fp == fp do return
 	st.mark_ver, st.mark_n, st.mark_fp = st.ver, app.agent_count, fp
-	for i in 0 ..< min(app.agent_count, MAX_AGENTS) do st.mark[i] = st.count > 0 && sbsel_has(app, agent_id(&app.agents[i]))
+	if st.count == 0 {
+		for i in 0 ..< min(app.agent_count, MAX_AGENTS) do st.mark[i] = false
+		return
+	}
+	on := make(map[string]bool, st.count, context.temp_allocator)
+	for i in 0 ..< st.count do on[sbsel_id_str(&st.ids[i])] = true
+	for i in 0 ..< min(app.agent_count, MAX_AGENTS) {
+		id := agent_id(&app.agents[i])
+		st.mark[i] = len(id) > 0 && on[id]
+	}
+}
+
+// sbsel_has for row `idx`, from the marks: what a frame asks of every row or tile.
+sbsel_marked :: proc(app: ^App_State, idx: int) -> bool {
+	st := &app.sbsel
+	if st.count == 0 || idx < 0 || idx >= min(app.agent_count, MAX_AGENTS) do return false
+	sbsel_marks(app)
+	return st.mark[idx]
 }
 
 // Row `idx` wears the selection tint: selected, unless it is only the open session on its own.
 sbsel_row_marked :: proc(app: ^App_State, idx: int) -> bool {
 	st := &app.sbsel
-	if st.count == 0 || idx < 0 || idx >= min(app.agent_count, MAX_AGENTS) do return false
-	sbsel_marks(app)
-	if !st.mark[idx] do return false
+	if !sbsel_marked(app, idx) do return false
 	return st.units >= 2 || idx != app.active_agent
 }
 
@@ -731,12 +749,12 @@ sbsel_on_press :: proc(app: ^App_State, sg: ^Sidebar_Geom, ri: int, mods: u32) -
 sbsel_on_release :: proc(app: ^App_State, sg: ^Sidebar_Geom) -> bool {
 	st := &app.sbsel
 	d := &app.sb_drag
-	if d.kind != .Agent do return false
+	if !sb_drag_is_session(d) do return false
 	units: [192]Sbsel_Unit
 	nu := sbsel_units(sg, units[:])
 	ui := -1
 	for u, i in units[:nu] {
-		if (d.split_drag && u.split_idx == d.split_idx) || (!d.split_drag && u.split_idx < 0 && u.agent_idx == d.src_idx) {
+		if (d.kind == .Split && u.split_idx == d.split_idx) || (d.kind == .Agent && u.split_idx < 0 && u.agent_idx == d.src_idx) {
 			ui = i
 			break
 		}
@@ -813,17 +831,29 @@ sbsel_handle_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, composer
 	#partial switch ev.key {
 	case .Up, .Down:
 		if !shift || cmd do return false
+		if st.count == 0 && !composer_empty { // selects in the draft
+			st.focus = false
+			return false
+		}
 		n := sbsel_extend(app, units[:nu], ev.key == .Up ? -1 : 1)
 		if n >= 0 do sbsel_scroll_to(app, sg, units[n])
 		return n >= 0
 	case .A:
 		if !cmd || shift do return false
+		if st.count == 0 { // selects the text; the ⌫ that follows must not settle anything
+			st.focus = false
+			return false
+		}
 		sbsel_select_all(app, units[:nu])
 		return true
 	case .Backspace, .Delete:
 		multi := sbsel_count_units(app, units[:nu]) >= 2
 		// A lone ⌫ never deletes text you meant to edit: not into a terminal or a composer with text.
-		if !multi && (typing_surface || !composer_empty) do return false
+		if !multi && (typing_surface || !composer_empty) {
+			st.focus = false // nor, held, the session once the text is gone
+			return false
+		}
+		if ev.phase & KEY_PHASE_REPEAT != 0 do return true // held, it would close what it just settled
 		ids: [MAX_AGENTS]Sbsel_Id
 		n := 0
 		if multi {
@@ -832,6 +862,7 @@ sbsel_handle_key :: proc(app: ^App_State, sg: ^Sidebar_Geom, ev: Event, composer
 			n, _ = sbsel_targets_for(app, units[:nu], o, ids[:])
 		}
 		if n == 0 do return false
+		if sbc_settle_asks(app, ids[:n]) do return true // sidebar_close.odin
 		sbsel_bulk_delete(app, ids[:n])
 		sbsel_clear(app)
 		return true
@@ -936,6 +967,10 @@ sbsel_ctx_run :: proc(app: ^App_State, act: Ctx_Action) -> bool {
 	st := &app.sbsel
 	if !st.ctx_bulk do return false
 	ids := st.ctx[:st.ctx_n]
+	if (act == .Archive_Session || act == .Settle_Session) && sbc_settle_asks(app, ids) {
+		st.ctx_bulk = false
+		return true // the selection stays while the question is up (sidebar_close.odin)
+	}
 	#partial switch act {
 	case .Open_In_Split:
 		_ = sbsel_open_in_split(app, ids)
@@ -1011,6 +1046,7 @@ sbsel_row_action :: proc(app: ^App_State, sg: ^Sidebar_Geom, ri, k: int, ar: Rec
 			sbsel_open_bulk_snooze(app, ar, true)
 			return true
 		}
+		if sbc_settle_asks(app, ids) do return true
 		sbsel_bulk_settle(app, ids, true)
 	}
 	sbsel_clear(app)
@@ -1034,12 +1070,12 @@ sbsel_draw_drag_stack :: proc(dl: ^Draw_List, app: ^App_State, r: Rect, lift: f3
 sbsel_draw_drag_badge :: proc(dl: ^Draw_List, app: ^App_State, mx, my: f32, th: ^Theme) {
 	st := &app.sbsel
 	d := &app.sb_drag
-	if !st.drag_multi || d.kind != .Agent || !(d.active || d.settling) do return
+	if !st.drag_multi || d.kind == .Group || !sb_drag_floating(d) do return
 	lift := clamp(d.lift_sp.value, 0, 1)
 	m := clamp(app.split_vis.morph_sp.value, 0, 1)
-	if !(d.detached || m > 0.02) && lift < 0.05 do return
+	if !(sb_drag_out(d) || m > 0.02) && lift < 0.05 do return
 	r := Rect{d.cur_x, d.cur_y, d.block_w, d.block_h}
-	if d.detached || m > 0.02 {
+	if sb_drag_out(d) || m > 0.02 {
 		cw, ch: f32 = 196, 124
 		cx, cy := mx - cw * 0.5, my - ch * 0.32
 		r = Rect{d.cur_x + (cx - d.cur_x) * m, d.cur_y + (cy - d.cur_y) * m, d.block_w + (cw - d.block_w) * m, d.block_h + (ch - d.block_h) * m}
@@ -1051,8 +1087,10 @@ sbsel_draw_drag_badge :: proc(dl: ^Draw_List, app: ^App_State, mx, my: f32, th: 
 	w := max(h, measure_text(s, pt, .Medium) + 10)
 	br := Rect{r.x + r.w - w * 0.5 - 4, r.y - h * 0.5 + 2, w, h}
 	a := max(lift, m)
+	ov_tok := glass_overlay_begin(dl)
 	draw_rect(dl, br, sbsel_fade(th.primary_bg, a), h * 0.5)
 	draw_text_centered_y(dl, s, br.x + (w - measure_text(s, pt, .Medium)) * 0.5, br, pt, sbsel_fade(th.primary_fg, a), .Medium)
+	glass_overlay_end_if_intersects(dl, ov_tok)
 }
 
 // ── Tests ───────────────────────────────────────────────────────────────────
@@ -1064,7 +1102,7 @@ sbsel_test_app :: proc(n: int) -> ^App_State {
 	app.group_count = 2
 	app.agent_count = n
 	for i in 0 ..< n {
-		app.agents[i] = Agent_Thread{group = i < n / 2 ? 0 : 1, term_slot = -1, browser_slot = -1, note_slot = -1}
+		app.agents[i] = Agent_Thread{group = i < n / 2 ? 0 : 1}
 		id := fmt.bprintf(app.agents[i].id_buf[:], "s%d", i)
 		app.agents[i].id_len = len(id)
 		copy(app.agents[i].title_buf[:], id)

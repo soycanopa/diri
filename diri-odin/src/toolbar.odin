@@ -12,7 +12,8 @@ import "core:fmt"
 // focused pane's header, and the split button (Columns) takes the toolbar's right end.
 // There is no rule under the row: the conversation fades out beneath it once scrolled.
 
-TOOLBAR_MARK_W :: f32(20)
+TOOLBAR_MARK_W :: f32(16) // the crumb pads its own text: the mark sits closer to its title than to anything before it
+TOOLBAR_ACTIVITY_GAP :: f32(4) // after the last crumb's padding
 TOOLBAR_BTN :: f32(28)
 TOOLBAR_GIT_PT :: f32(12.5)
 TOOLBAR_NUM_PT :: f32(11.5)
@@ -59,6 +60,7 @@ Toolbar_Git :: struct {
 }
 
 toolbar_git :: proc(app: ^App_State) -> Toolbar_Git {
+	if privacy_mode_active() do return {}
 	wi := &app.ws_inspect
 	if !wi.is_git_repo || wi.branch_len <= 0 do return {}
 	return {
@@ -67,7 +69,7 @@ toolbar_git :: proc(app: ^App_State) -> Toolbar_Git {
 		add = wi.additions,
 		del = wi.deletions,
 		pr = wi.has_pr ? wi.pr_number : 0,
-		failed = wi.pr_checks_failed > 0,
+		failed = wi.pr_checks_failed > 0 && (wi.pr_state == .Open || wi.pr_state == .Draft), // history once merged
 	}
 }
 
@@ -186,7 +188,7 @@ toolbar_pane_header :: proc(
 	a := &app.agents[ai]
 	cy := y + h * 0.5
 	x := x_in
-	working := a.is_thinking
+	working := row_working(a)
 	if working {
 		// Animates in the drawn scene (mark_patterns.odin): no frames requested.
 		draw_working_mark(dl, x + 7, cy, app.elapsed_sec, focused ? th.text_secondary : th.text_muted)
@@ -200,7 +202,7 @@ toolbar_pane_header :: proc(
 	// The activity shows whole or not at all; the elapsed time is the first thing to go.
 	ebuf: [32]u8
 	label, elapsed := agent_activity_display(app, ai, ebuf[:]) // agent_activity.odin
-	ax := bc_trail_right(slot, x) + 10
+	ax := bc_trail_right(slot, x) + TOOLBAR_ACTIVITY_GAP
 	lw := measure_text(label, TOOLBAR_GIT_PT, .Regular)
 	if ax + lw > right do return
 	box := Rect{ax, cy - 10, lw + 2, 20}

@@ -2,15 +2,20 @@ package diri
 
 import "core:encoding/json"
 import "core:fmt"
+import "core:mem"
 import "core:os"
+import "core:strconv"
 import "core:strings"
 import "core:sync"
 import "core:testing"
+import "core:time"
+import "core:unicode/utf8"
 
 Agent_Provider :: enum {
 	Claude,
 	Codex,
 	Antigravity, // `agy` (Antigravity CLI); its stored/wire id stays "gemini" for compatibility
+	Grok,
 	Acp, // any Agent Client Protocol agent (acp_driver.odin); the agent is in the model ID
 }
 
@@ -19,13 +24,13 @@ Model_Spec :: struct {
 	label:    string,
 	short:    string,
 	provider: Agent_Provider,
-	logo_id:  i32, // 0=Claude, 1=Codex, 3=Antigravity
+	logo_id:  Logo_Kind,
 	efforts:  Effort_Set,   // reasoning levels the CLI reports for this model (empty = none)
 	default_effort: Effort_Level, // level the plain ID runs at (agy effort variants), else Default
 	effort:   Effort_Level, // requested level for a run (set per send; catalog entries keep Default)
 }
 
-MAX_MODELS :: 128 // 4 providers * MODEL_LISTED_PER_PROVIDER (mention autocomplete buffer)
+MAX_MODELS :: 160 // 5 providers * MODEL_LISTED_PER_PROVIDER (mention autocomplete buffer)
 
 Model_Str_Storage :: struct {
 	id:    [64]u8,
@@ -42,14 +47,107 @@ provider_name :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "claude"
 	case .Codex:  return "codex"
 	case .Antigravity: return "gemini" // stable storage/protocol id (Diri 1.0, remote hosts, phone)
+	case .Grok:   return "grok"
 	case .Acp:    return "acp"
 	}
 	return "claude"
 }
 
+// state.json and the app name providers with provider_name; "" = none has answered yet.
+provider_from_name :: proc(s: string) -> (Agent_Provider, bool) {
+	switch s {
+	case "claude": return .Claude, true
+	case "codex":  return .Codex, true
+	case "gemini": return .Antigravity, true
+	case "grok", "grok-build", "cursor": return .Grok, true
+	case "acp":    return .Acp, true
+	}
+	return .Claude, false
+}
+
+provider_parse :: proc(s: string) -> Maybe(Agent_Provider) {
+	if p, ok := provider_from_name(s); ok do return p
+	return nil
+}
+
+provider_wire :: proc(p: Maybe(Agent_Provider)) -> string {
+	if v, ok := p.?; ok do return provider_name(v)
+	return ""
+}
+
+Thread_Kind :: enum u8 {
+	Unset, // sent from the composer; the key is left out of state.json
+	Chat,  // opened by an agent, a tag or a branch
+	Other, // a kind this version doesn't know: kept out of the lists of chats
+}
+
+thread_kind_parse :: proc(s: string) -> Thread_Kind {
+	switch s {
+	case "":     return .Unset
+	case "chat": return .Chat
+	}
+	return .Other
+}
+
+thread_kind_wire :: proc(k: Thread_Kind) -> string {
+	switch k {
+	case .Unset: return ""
+	case .Chat:  return "chat"
+	case .Other: return "other"
+	}
+	return ""
+}
+
+// Where a reply an agent drafted goes (events.odin).
+Outbound_Action :: enum u8 {
+	Webhook_Post, // also anything unnamed or unknown
+	Slack_Reply,
+	Github_Comment,
+	Linear_Comment,
+}
+
+@(rodata)
+OUTBOUND_ACTION_WIRE := [Outbound_Action]string {
+	.Webhook_Post   = "webhook_post",
+	.Slack_Reply    = "slack_reply",
+	.Github_Comment = "github_comment",
+	.Linear_Comment = "linear_comment",
+}
+
+outbound_action_parse :: proc(s: string) -> Outbound_Action {
+	for w, a in OUTBOUND_ACTION_WIRE do if w == s do return a
+	return .Webhook_Post
+}
+
 Followup_Mode :: enum {
 	Queue, // Default: Enter queues while running, ⌘Enter steers!
 	Steer, // Enter steers immediately while running, ⌘Enter queues!
+}
+
+// What ⌘Enter does: the opposite of plain Enter.
+followup_other :: proc(m: Followup_Mode) -> Followup_Mode {
+	switch m {
+	case .Queue: return .Steer
+	case .Steer: return .Queue
+	}
+	return .Queue
+}
+
+// A send's "mode". nil = follow the setting; the key is then left out, or says "auto".
+send_mode_wire :: proc(m: Followup_Mode) -> string {
+	switch m {
+	case .Queue: return "queue"
+	case .Steer: return "steer"
+	}
+	return "queue"
+}
+
+send_mode_parse :: proc(s: string) -> Maybe(Followup_Mode) {
+	switch s {
+	case "queue": return .Queue
+	case "steer": return .Steer
+	}
+	return nil
 }
 
 Store_Prefs :: struct {
@@ -85,6 +183,7 @@ Store_Prefs :: struct {
 	preferred_editor:      string,         // explicit preferred editor id (workspace_panel.odin); "" = Automatic
 	screensaver_off:       bool,           // Settings › Appearance › Screensaver turned off (screensaver.odin)
 	prompt_suggestions:    bool,   // Opt-in follow-up predictions for Claude (off by default: adds a full-context turn)
+	auto_resume_turns:     bool,   // Settings › General › Resume interrupted sessions (turn_resume.odin; default true)
 }
 
 Store_Group :: struct {
@@ -124,19 +223,29 @@ Store_Message :: struct {
 store_message_append_text :: proc(m: ^Store_Message, delta: string) {
 	if m == nil || len(delta) == 0 do return
 	cur_len := len(m.text)
+	if len(delta) > max(int) - cur_len do return
 	new_len := cur_len + len(delta)
-	if m.stream_buf_ptr != nil &&
-	   raw_data(m.text) == m.stream_buf_ptr &&
-	   cur_len == m.stream_buf_len &&
-	   new_len <= m.stream_buf_cap {
+	owned := m.stream_buf_ptr != nil && raw_data(m.text) == m.stream_buf_ptr && cur_len == m.stream_buf_len
+	if owned && new_len <= m.stream_buf_cap {
 		dst := ([^]u8)(m.stream_buf_ptr)
 		copy(dst[cur_len:new_len], delta)
 		m.text = string(dst[:new_len])
 		m.stream_buf_len = new_len
 		return
 	}
-	new_cap := max(256, max(m.stream_buf_cap * 2, new_len))
-	buf := make([]u8, new_cap)
+	// If another caller replaced or cleared `m.text` (e.g. daemon_demote_text_into_steps),
+	// `m.stream_buf_cap` is stale and must not be doubled repeatedly across tool calls.
+	base_cap := owned ? m.stream_buf_cap : 0
+	doubled := base_cap <= max(int) / 2 ? base_cap * 2 : new_len
+	new_cap := max(256, max(doubled, new_len))
+	buf, alloc_err := make([]u8, new_cap)
+	if alloc_err != nil || len(buf) < new_len {
+		if new_cap > new_len {
+			buf, alloc_err = make([]u8, new_len)
+			new_cap = len(buf)
+		}
+		if alloc_err != nil || len(buf) < new_len do return
+	}
 	if cur_len > 0 do copy(buf[:cur_len], m.text)
 	copy(buf[cur_len:new_len], delta)
 	delete(m.text)
@@ -203,7 +312,7 @@ Pending_Approval :: struct {
 	id:               string,
 	thread_id:        string,
 	source_name:      string,
-	action_kind:      string, // "slack_reply", "github_comment", "linear_comment", "webhook_post"
+	action_kind:      Outbound_Action,
 	target_label:     string,
 	channel_or_url:   string,
 	thread_ts_or_ref: string,
@@ -217,7 +326,6 @@ pending_approval_destroy :: proc(a: ^Pending_Approval) {
 	delete(a.id)
 	delete(a.thread_id)
 	delete(a.source_name)
-	delete(a.action_kind)
 	delete(a.target_label)
 	delete(a.channel_or_url)
 	delete(a.thread_ts_or_ref)
@@ -231,7 +339,7 @@ pending_approval_clone :: proc(a: ^Pending_Approval, allocator := context.alloca
 		id               = strings.clone(a.id, allocator),
 		thread_id        = strings.clone(a.thread_id, allocator),
 		source_name      = strings.clone(a.source_name, allocator),
-		action_kind      = strings.clone(a.action_kind, allocator),
+		action_kind      = a.action_kind,
 		target_label     = strings.clone(a.target_label, allocator),
 		channel_or_url   = strings.clone(a.channel_or_url, allocator),
 		thread_ts_or_ref = strings.clone(a.thread_ts_or_ref, allocator),
@@ -245,17 +353,18 @@ pending_approval_clone :: proc(a: ^Pending_Approval, allocator := context.alloca
 Store_Thread :: struct {
 	id:                      string,
 	parent_id:               string,
-	kind:                    string,
+	kind:                    Thread_Kind,
 	group_idx:               int, // into Store_State.groups, -1 = no project
 	title:                   string,
 	cwd:                     string,
 	model_id:                string,
 	extra_args:              string, // optional per-session/per-schedule CLI launch arguments
-	last_provider:           string,
+	last_provider:           Maybe(Agent_Provider),
 	claude_sid:              string,
 	codex_sid:               string,
 	suggestion:              string, // client only, for the last completed reply
 	gemini_sid:              string,
+	grok_sid:                string,
 	running:                 bool,
 	pinned:                  bool,
 	archived:                bool,
@@ -288,19 +397,27 @@ Store_Thread :: struct {
 	relay_check:             bool, // daemon only, never saved: look for replies to give its agent (daemon_relay_pump)
 	limit:                   Thread_Limit, // paused for a usage limit (usage_limit.odin)
 	auto:                    Auto_Resume,  // its agent was killed: continues by itself (auto_resume.odin)
+	turn_resume:             Thread_Turn_Resume, // crash/reboot/OOM/update auto-resume state (turn_resume.odin)
 	acp_agent:               string, // ACP agent model ID that owns acp_sid (acp_driver.odin)
 	acp_sid:                 string, // that agent's ACP sessionId, for session/load
 	perm_mode:               Perm_Mode,             // approvals.odin; Unset = project default
 	code_mode:               bool,                  // Claude Code Mode, fixed once its session starts (code_mode.odin)
 	tool_approvals:          [dynamic]Tool_Approval, // queued permission requests (approvals.odin)
+	setup_cards:             [dynamic]Setup_Card,    // inline integration setup cards (setup_card.odin)
 	// From the daemon only, never saved (live_turns.odin); `running` = the main agent is in a turn
 	background:              bool, // ... it is not, but subagents or commands it started are
 	live_ok:                 bool, // a message goes into the running process
 	steer_ok:                bool, // a steer would not have to wait
 	queue_held:              bool, // queued messages wait for the person (followup_queue.odin)
 	live_from:               int,  // first message of the running process, -1 = none
+	live_pid:                i32,  // local daemon agent process pid (transient, never saved; memory_pressure.odin)
 	turn_by:                 string, // session that started the latest turn; "" = the person, a schedule or an event (term_family.odin)
 	task_by:                 string, // who gave its agent the work it is on: "" = the person, or its parent session (group_chat.odin)
+	result_schema:           string, // JSON Schema its result must match, "" = none asked for (session_result.odin)
+	result:                  string, // the JSON it handed in, "" = not yet
+	notify_on_completion:    bool,   // diri_open_session(notify_on_completion=true): wake notify_caller_id when run finishes
+	notify_caller_id:        string, // caller session id to notify when this child session finishes
+	notify_completion_sent:  bool,   // idempotency guard: true once completion notice has been queued
 	// In the app only: what of `messages` has arrived (state_tail.odin)
 	wire:                    Thread_Wire,
 	load_from:               int, // messages below this are still to be fetched
@@ -325,6 +442,7 @@ store_prefs_default :: proc() -> Store_Prefs {
 		sidebar_width        = 244.0,
 		alerts_on            = true,
 		sounds_on            = true,
+		auto_resume_turns    = true,
 		default_model        = strings.clone(DEFAULT_MODEL_ID),
 	}
 }
@@ -367,16 +485,15 @@ store_message_destroy :: proc(m: ^Store_Message) {
 store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.id)
 	delete(t.parent_id)
-	delete(t.kind)
 	delete(t.title)
 	delete(t.cwd)
 	delete(t.model_id)
 	delete(t.extra_args)
-	delete(t.last_provider)
 	delete(t.claude_sid)
 	delete(t.codex_sid)
 	delete(t.suggestion)
 	delete(t.gemini_sid)
+	delete(t.grok_sid)
 	delete(t.last_error)
 	delete(t.event_route_id)
 	delete(t.event_thread_key)
@@ -389,8 +506,12 @@ store_thread_destroy :: proc(t: ^Store_Thread) {
 	delete(t.acp_sid)
 	delete(t.turn_by)
 	delete(t.task_by)
+	delete(t.result_schema)
+	delete(t.result)
+	delete(t.notify_caller_id)
 	pending_ask_destroy(&t.pending_ask)
 	approvals_thread_destroy(t)
+	setup_cards_thread_destroy(t)
 	for &m in t.messages do store_message_destroy(&m)
 	delete(t.messages)
 	for &q in t.queued do queued_message_destroy(&q)
@@ -443,6 +564,19 @@ store_find_thread :: proc(s: ^Store_State, thread_id: string) -> int {
 		if t.id == thread_id do return idx
 	}
 	return -1
+}
+
+// As store_find_thread, trying where it was last time first: tokens arrive many to one reply.
+store_find_thread_near :: proc(s: ^Store_State, thread_id: string, at: ^int) -> int {
+	if at^ < 0 || at^ >= len(s.threads) || s.threads[at^].id != thread_id do at^ = store_find_thread(s, thread_id)
+	return at^
+}
+
+// Thread id -> index, for a pass that looks up many. Keys point into `s`: use it before `s` changes.
+store_thread_index :: proc(s: ^Store_State) -> map[string]int {
+	m := make(map[string]int, len(s.threads), context.temp_allocator)
+	for &t, i in s.threads do if t.id not_in m do m[t.id] = i
+	return m
 }
 
 // ── Isolated Storage Paths (~/.diri-odin/) ───────────────────────────────────
@@ -538,6 +672,8 @@ json_write_prefs :: proc(sb: ^strings.Builder, p: ^Store_Prefs) {
 	if p.confirm_close do strings.write_string(sb, ",\"confirm_close\":true")
 	if p.screensaver_off do strings.write_string(sb, ",\"screensaver_off\":true")
 	if p.prompt_suggestions do strings.write_string(sb, ",\"prompt_suggestions\":true")
+	strings.write_string(sb, ",\"auto_resume_turns\":")
+	strings.write_string(sb, p.auto_resume_turns ? "true" : "false")
 	if len(p.theme_id) > 0 {
 		strings.write_string(sb, ",\"theme_id\":")
 		json_write_str(sb, p.theme_id)
@@ -649,9 +785,9 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"parent_id\":")
 			json_write_str(sb, t.parent_id)
 		}
-		if len(t.kind) > 0 {
+		if t.kind != .Unset {
 			strings.write_string(sb, ",\"kind\":")
-			json_write_str(sb, t.kind)
+			json_write_str(sb, thread_kind_wire(t.kind))
 		}
 		fmt.sbprintf(sb, ",\"group_idx\":%d", t.group_idx)
 		strings.write_string(sb, ",\"title\":")
@@ -665,17 +801,22 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			json_write_str(sb, t.extra_args)
 		}
 		strings.write_string(sb, ",\"last_provider\":")
-		json_write_str(sb, t.last_provider)
+		json_write_str(sb, provider_wire(t.last_provider))
 		strings.write_string(sb, ",\"claude_sid\":")
 		json_write_str(sb, t.claude_sid)
 		strings.write_string(sb, ",\"codex_sid\":")
 		json_write_str(sb, t.codex_sid)
 		strings.write_string(sb, ",\"gemini_sid\":")
 		json_write_str(sb, t.gemini_sid)
+		if len(t.grok_sid) > 0 {
+			strings.write_string(sb, ",\"grok_sid\":")
+			json_write_str(sb, t.grok_sid)
+		}
 		strings.write_string(sb, ",\"running\":")
 		strings.write_string(sb, (include_running && t.running) ? "true" : "false")
 		if include_running && thread_working(&t) {
 			fmt.sbprintf(sb, ",\"background\":%v,\"live_ok\":%v,\"steer_ok\":%v,\"live_from\":%d,\"queue_held\":%v", t.background, t.live_ok, t.steer_ok, t.live_from, t.queue_held)
+			if t.live_pid > 0 do fmt.sbprintf(sb, ",\"live_pid\":%d", t.live_pid)
 		}
 		strings.write_string(sb, ",\"pinned\":")
 		strings.write_string(sb, t.pinned ? "true" : "false")
@@ -730,11 +871,31 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"task_by\":")
 			json_write_str(sb, t.task_by)
 		}
+		if len(t.result_schema) > 0 {
+			strings.write_string(sb, ",\"result_schema\":")
+			json_write_str(sb, t.result_schema)
+		}
+		if len(t.result) > 0 {
+			strings.write_string(sb, ",\"result\":")
+			json_write_str(sb, t.result)
+		}
+		if t.notify_on_completion {
+			strings.write_string(sb, ",\"notify_on_completion\":true")
+		}
+		if len(t.notify_caller_id) > 0 {
+			strings.write_string(sb, ",\"notify_caller_id\":")
+			json_write_str(sb, t.notify_caller_id)
+		}
+		if t.notify_completion_sent {
+			strings.write_string(sb, ",\"notify_completion_sent\":true")
+		}
 		ask_write_thread_json(sb, &t)
 		limit_write_thread_json(sb, &t) // usage_limit.odin
+		turn_resume_write_thread_json(sb, &t) // turn_resume.odin
 		acp_write_thread_json(sb, &t) // acp_driver.odin
 		approvals_write_thread_json(sb, &t, for_clients)
 		code_mode_write_thread_json(sb, &t)
+		setup_cards_write_thread_json(sb, &t)
 		msg_from := state_tail_write(sb, &t, tail) // state_tail.odin
 		strings.write_string(sb, ",\"messages\":[")
 		for &m, mi in t.messages[msg_from:] {
@@ -802,7 +963,7 @@ store_state_write_json :: proc(sb: ^strings.Builder, s: ^Store_State, include_ru
 			strings.write_string(sb, ",\"source_name\":")
 			json_write_str(sb, pa.source_name)
 			strings.write_string(sb, ",\"action_kind\":")
-			json_write_str(sb, pa.action_kind)
+			json_write_str(sb, OUTBOUND_ACTION_WIRE[pa.action_kind])
 			strings.write_string(sb, ",\"target_label\":")
 			json_write_str(sb, pa.target_label)
 			strings.write_string(sb, ",\"channel_or_url\":")
@@ -881,6 +1042,7 @@ store_prefs_from_json :: proc(obj: json.Object, p: ^Store_Prefs) {
 	p.confirm_close = json_obj_bool(obj, "confirm_close", p.confirm_close)
 	p.screensaver_off = json_obj_bool(obj, "screensaver_off", p.screensaver_off)
 	p.prompt_suggestions = json_obj_bool(obj, "prompt_suggestions", p.prompt_suggestions)
+	p.auto_resume_turns = json_obj_bool(obj, "auto_resume_turns", p.auto_resume_turns)
 	p.dark_mode = json_obj_bool(obj, "dark_mode", p.dark_mode)
 	p.theme_preset = json_obj_enum(obj, "theme_preset", p.theme_preset)
 	p.tint_surfaces = json_obj_bool(obj, "tint_surfaces", p.tint_surfaces)
@@ -959,6 +1121,7 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 	}
 	if sv, sok := mobj["steps"]; sok {
 		if sarr, is_sa := sv.(json.Array); is_sa {
+			reserve(&msg.steps, len(sarr))
 			for sitem in sarr {
 				if ss, is_ss := sitem.(json.String); is_ss {
 					append(&msg.steps, strings.clone(ss))
@@ -969,6 +1132,7 @@ store_message_from_json :: proc(mobj: json.Object) -> Store_Message {
 	store_read_step_meta(mobj, "step_meta", &msg)
 	if av, aok := mobj["attachments"]; aok {
 		if aarr, is_aa := av.(json.Array); is_aa {
+			reserve(&msg.attachments, len(aarr))
 			for aitem in aarr {
 				if sa, is_sa := aitem.(json.String); is_sa && len(sa) > 0 {
 					append(&msg.attachments, strings.clone(sa))
@@ -1005,6 +1169,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 
 	if gv, ok := root["groups"]; ok {
 		if garr, is_a := gv.(json.Array); is_a {
+			reserve(&out.groups, len(garr))
 			for item in garr {
 				if gobj, is_o := item.(json.Object); is_o {
 					append(&out.groups, Store_Group{
@@ -1018,27 +1183,30 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 
 	if tv, ok := root["threads"]; ok {
 		if tarr, is_a := tv.(json.Array); is_a {
+			reserve(&out.threads, len(tarr))
 			for item in tarr {
 				if tobj, is_o := item.(json.Object); is_o {
 					th := Store_Thread{
 						id            = strings.clone(json_obj_str(tobj, "id", "")),
 						parent_id     = strings.clone(json_obj_str(tobj, "parent_id", "")),
-						kind          = strings.clone(json_obj_str(tobj, "kind", "")),
+						kind          = thread_kind_parse(json_obj_str(tobj, "kind", "")),
 						group_idx     = json_obj_int(tobj, "group_idx", 0),
 						title         = strings.clone(json_obj_str(tobj, "title", "")),
 						cwd           = strings.clone(json_obj_str(tobj, "cwd", "")),
 						model_id      = strings.clone(json_obj_str(tobj, "model_id", DEFAULT_MODEL_ID)),
 						extra_args    = strings.clone(json_obj_str(tobj, "extra_args", "")),
-						last_provider = strings.clone(json_obj_str(tobj, "last_provider", "")),
+						last_provider = provider_parse(json_obj_str(tobj, "last_provider", "")),
 						claude_sid    = strings.clone(json_obj_str(tobj, "claude_sid", "")),
 						codex_sid     = strings.clone(json_obj_str(tobj, "codex_sid", "")),
 						gemini_sid    = strings.clone(json_obj_str(tobj, "gemini_sid", "")),
+						grok_sid      = strings.clone(json_obj_str(tobj, "grok_sid", "")),
 						running       = json_obj_bool(tobj, "running", false),
 						background    = json_obj_bool(tobj, "background", false),
 						live_ok       = json_obj_bool(tobj, "live_ok", false),
 						steer_ok      = json_obj_bool(tobj, "steer_ok", true),
 						queue_held    = json_obj_bool(tobj, "queue_held", false),
 						live_from     = json_obj_int(tobj, "live_from", -1),
+						live_pid      = i32(json_obj_i64(tobj, "live_pid", 0)),
 						pinned        = json_obj_bool(tobj, "pinned", false),
 						archived      = json_obj_bool(tobj, "archived", false),
 						named         = json_obj_bool(tobj, "named", false),
@@ -1062,15 +1230,23 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 						cwd_fixed               = json_obj_bool(tobj, "cwd_fixed", false),
 						turn_by                 = strings.clone(json_obj_str(tobj, "turn_by", "")),
 						task_by                 = strings.clone(json_obj_str(tobj, "task_by", "")),
+						result_schema           = strings.clone(json_obj_str(tobj, "result_schema", "")),
+						result                  = strings.clone(json_obj_str(tobj, "result", "")),
+						notify_on_completion    = json_obj_bool(tobj, "notify_on_completion", false),
+						notify_caller_id        = strings.clone(json_obj_str(tobj, "notify_caller_id", "")),
+						notify_completion_sent  = json_obj_bool(tobj, "notify_completion_sent", false),
 					}
 					ask_parse_thread_json(tobj, &th)
 					limit_parse_thread_json(tobj, &th) // usage_limit.odin
+					turn_resume_parse_thread_json(tobj, &th) // turn_resume.odin
 					acp_parse_thread_json(tobj, &th) // acp_driver.odin
 					approvals_parse_thread_json(tobj, &th)
 					code_mode_parse_thread_json(tobj, &th)
+					setup_cards_parse_thread_json(tobj, &th)
 					state_tail_parse_thread(tobj, &th) // state_tail.odin
 					if mv, mok := tobj["messages"]; mok {
 						if marr, is_ma := mv.(json.Array); is_ma {
+							reserve(&th.messages, len(marr))
 							for mitem in marr {
 								if mobj, is_mo := mitem.(json.Object); is_mo {
 									append(&th.messages, store_message_from_json(mobj))
@@ -1080,6 +1256,7 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 					}
 					if qv, qok := tobj["queued"]; qok {
 						if qarr, is_qa := qv.(json.Array); is_qa {
+							reserve(&th.queued, len(qarr))
 							for qitem in qarr {
 								if qobj, is_qo := qitem.(json.Object); is_qo {
 									qm := Queued_Message{
@@ -1120,13 +1297,14 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 
 	if pav, ok := root["pending_approvals"]; ok {
 		if paarr, is_a := pav.(json.Array); is_a {
+			reserve(&out.pending_approvals, len(paarr))
 			for item in paarr {
 				if pao, is_o := item.(json.Object); is_o {
 					append(&out.pending_approvals, Pending_Approval{
 						id               = strings.clone(json_obj_str(pao, "id", "")),
 						thread_id        = strings.clone(json_obj_str(pao, "thread_id", "")),
 						source_name      = strings.clone(json_obj_str(pao, "source_name", "")),
-						action_kind      = strings.clone(json_obj_str(pao, "action_kind", "")),
+						action_kind      = outbound_action_parse(json_obj_str(pao, "action_kind", "")),
 						target_label     = strings.clone(json_obj_str(pao, "target_label", "")),
 						channel_or_url   = strings.clone(json_obj_str(pao, "channel_or_url", "")),
 						thread_ts_or_ref = strings.clone(json_obj_str(pao, "thread_ts_or_ref", "")),
@@ -1143,13 +1321,1656 @@ store_state_parse_obj :: proc(root: json.Object, out: ^Store_State) -> bool {
 	return true
 }
 
+// ── Direct Streaming JSON Parser for Store_State ─────────────────────────────
+// Parses `state.json` straight into `Store_State` with zero intermediate json.Value DOM,
+// zero hash maps, and single-copy string decoding.
+
+@(private = "file")
+Store_Json_Parser :: struct {
+	data: []u8,
+	pos:  int,
+}
+
+@(private = "file")
+sjp_ws :: #force_inline proc(p: ^Store_Json_Parser) {
+	d := p.data
+	n := len(d)
+	i := p.pos
+	if i < n && d[i] > ' ' do return
+	for i < n {
+		c := d[i]
+		if c != ' ' && c != '\n' && c != '\r' && c != '\t' do break
+		i += 1
+	}
+	p.pos = i
+}
+
+@(private = "file")
+sjp_hex4 :: proc(d: []u8, pos: int) -> (val: u32, ok: bool) {
+	if pos + 4 > len(d) do return 0, false
+	v: u32 = 0
+	for k in 0 ..< 4 {
+		c := d[pos + k]
+		h: u32
+		switch c {
+		case '0' ..= '9': h = u32(c - '0')
+		case 'a' ..= 'f': h = u32(c - 'a' + 10)
+		case 'A' ..= 'F': h = u32(c - 'A' + 10)
+		case: return 0, false
+		}
+		v = (v << 4) | h
+	}
+	return v, true
+}
+
+// Scans a JSON string starting at `"`. Returns raw slice inside quotes and whether it contains `\`.
+@(private = "file")
+sjp_scan_str :: proc(p: ^Store_Json_Parser) -> (raw: string, has_esc: bool, ok: bool) {
+	d := p.data
+	n := len(d)
+	i := p.pos
+	if i >= n || d[i] != '"' do return "", false, false
+	i += 1
+	start := i
+	for i < n {
+		c := d[i]
+		if c >= 0x20 && c != '"' && c != '\\' {
+			i += 1
+			continue
+		}
+		if c == '"' {
+			p.pos = i + 1
+			return string(d[start:i]), has_esc, true
+		}
+		if c == '\\' {
+			has_esc = true
+			i += 2
+			if i > n do return "", false, false
+			continue
+		}
+		return "", false, false
+	}
+	return "", false, false
+}
+
+// Unescapes `raw` (already known to contain `\` and no unescaped control chars) into `allocator`.
+@(private = "file")
+sjp_unescape :: proc(raw: string, allocator := context.allocator) -> (out: string, ok: bool) {
+	d := transmute([]u8)raw
+	n := len(d)
+	buf, aerr := mem.alloc_bytes_non_zeroed(n, 1, allocator)
+	if aerr != .None do return "", false
+	w := 0
+	i := 0
+	for i < n {
+		run := i
+		for i < n && d[i] != '\\' do i += 1
+		if i > run {
+			copy(buf[w:], d[run:i])
+			w += i - run
+		}
+		if i >= n do break
+		if i + 1 >= n {
+			delete(buf, allocator)
+			return "", false
+		}
+		i += 1
+		esc := d[i]
+		i += 1
+		switch esc {
+		case '"', '\\', '/': buf[w] = esc; w += 1
+		case 'b': buf[w] = '\b'; w += 1
+		case 'f': buf[w] = '\f'; w += 1
+		case 'n': buf[w] = '\n'; w += 1
+		case 'r': buf[w] = '\r'; w += 1
+		case 't': buf[w] = '\t'; w += 1
+		case 'u':
+			u1, hok := sjp_hex4(d, i)
+			if !hok {
+				delete(buf, allocator)
+				return "", false
+			}
+			i += 4
+			r := rune(u1)
+			if u1 >= 0xD800 && u1 <= 0xDBFF {
+				if i + 6 <= n && d[i] == '\\' && d[i + 1] == 'u' {
+					if u2, hok2 := sjp_hex4(d, i + 2); hok2 && u2 >= 0xDC00 && u2 <= 0xDFFF {
+						r = rune(0x10000 + ((u1 - 0xD800) << 10) + (u2 - 0xDC00))
+						i += 6
+					}
+				}
+			}
+			rb, rsz := utf8.encode_rune(r)
+			for k in 0 ..< rsz {
+				buf[w] = rb[k]
+				w += 1
+			}
+		case:
+			delete(buf, allocator)
+			return "", false
+		}
+	}
+	return string(buf[:w]), true
+}
+
+// Reads a JSON string: for keys/temp uses, zero-alloc when no escapes exist.
+@(private = "file")
+sjp_read_str_tmp :: proc(p: ^Store_Json_Parser) -> (s: string, ok: bool) {
+	raw, has_esc, sok := sjp_scan_str(p)
+	if !sok do return "", false
+	if !has_esc do return raw, true
+	return sjp_unescape(raw, context.temp_allocator)
+}
+
+// Reads a JSON string into a freshly heap-allocated string (empty string returns "" without allocating).
+@(private = "file")
+sjp_read_str_alloc :: proc(p: ^Store_Json_Parser) -> (s: string, ok: bool) {
+	raw, has_esc, sok := sjp_scan_str(p)
+	if !sok do return "", false
+	if len(raw) == 0 do return "", true
+	if !has_esc do return strings.clone(raw), true
+	return sjp_unescape(raw, context.allocator)
+}
+
+// Skips any valid JSON value (with depth guard).
+@(private = "file")
+sjp_skip_value :: proc(p: ^Store_Json_Parser, depth := 0) -> bool {
+	if depth > 128 do return false
+	sjp_ws(p)
+	if p.pos >= len(p.data) do return false
+	switch p.data[p.pos] {
+	case '"':
+		raw, has_esc, ok := sjp_scan_str(p)
+		if !ok do return false
+		if has_esc {
+			_, uok := sjp_unescape(raw, context.temp_allocator)
+			return uok
+		}
+		return true
+	case '{':
+		p.pos += 1
+		sjp_ws(p)
+		if p.pos < len(p.data) && p.data[p.pos] == '}' {
+			p.pos += 1
+			return true
+		}
+		for {
+			sjp_ws(p)
+			if _, ok := sjp_read_str_tmp(p); !ok do return false
+			sjp_ws(p)
+			if p.pos >= len(p.data) || p.data[p.pos] != ':' do return false
+			p.pos += 1
+			if !sjp_skip_value(p, depth + 1) do return false
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] == ',' {
+				p.pos += 1
+				continue
+			}
+			if p.data[p.pos] == '}' {
+				p.pos += 1
+				return true
+			}
+			return false
+		}
+	case '[':
+		p.pos += 1
+		sjp_ws(p)
+		if p.pos < len(p.data) && p.data[p.pos] == ']' {
+			p.pos += 1
+			return true
+		}
+		for {
+			if !sjp_skip_value(p, depth + 1) do return false
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] == ',' {
+				p.pos += 1
+				continue
+			}
+			if p.data[p.pos] == ']' {
+				p.pos += 1
+				return true
+			}
+			return false
+		}
+	case 't':
+		if p.pos + 4 <= len(p.data) && string(p.data[p.pos:p.pos + 4]) == "true" {
+			p.pos += 4
+			return true
+		}
+		return false
+	case 'f':
+		if p.pos + 5 <= len(p.data) && string(p.data[p.pos:p.pos + 5]) == "false" {
+			p.pos += 5
+			return true
+		}
+		return false
+	case 'n':
+		if p.pos + 4 <= len(p.data) && string(p.data[p.pos:p.pos + 4]) == "null" {
+			p.pos += 4
+			return true
+		}
+		return false
+	case '-', '0' ..= '9':
+		_, _, _, ok := sjp_scan_number(p)
+		return ok
+	}
+	return false
+}
+
+// Scans a JSON number, validating syntax and returning fast integer value when possible.
+@(private = "file")
+sjp_scan_number :: proc(p: ^Store_Json_Parser) -> (raw: string, iv: i64, is_int: bool, ok: bool) {
+	d := p.data
+	n := len(d)
+	i := p.pos
+	start := i
+	neg := false
+	if i < n && d[i] == '-' {
+		neg = true
+		i += 1
+	}
+	if i >= n do return "", 0, false, false
+	uval: u64 = 0
+	overflow := false
+	if d[i] == '0' {
+		i += 1
+	} else if d[i] >= '1' && d[i] <= '9' {
+		for i < n && d[i] >= '0' && d[i] <= '9' {
+			dig := u64(d[i] - '0')
+			if uval > (max(u64) - dig) / 10 {
+				overflow = true
+			} else {
+				uval = uval * 10 + dig
+			}
+			i += 1
+		}
+	} else {
+		return "", 0, false, false
+	}
+	is_float := false
+	if i < n && d[i] == '.' {
+		is_float = true
+		i += 1
+		if i >= n || d[i] < '0' || d[i] > '9' do return "", 0, false, false
+		for i < n && d[i] >= '0' && d[i] <= '9' do i += 1
+	}
+	if i < n && (d[i] == 'e' || d[i] == 'E') {
+		is_float = true
+		i += 1
+		if i < n && (d[i] == '+' || d[i] == '-') do i += 1
+		if i >= n || d[i] < '0' || d[i] > '9' do return "", 0, false, false
+		for i < n && d[i] >= '0' && d[i] <= '9' do i += 1
+	}
+	p.pos = i
+	raw = string(d[start:i])
+	if !is_float && !overflow {
+		if neg {
+			if uval <= u64(max(i64)) {
+				return raw, -i64(uval), true, true
+			} else if uval == u64(max(i64)) + 1 {
+				return raw, min(i64), true, true
+			}
+		} else if uval <= u64(max(i64)) {
+			return raw, i64(uval), true, true
+		}
+	}
+	return raw, 0, false, true
+}
+
+@(private = "file")
+sjp_val_str :: proc(p: ^Store_Json_Parser, dst: ^string) -> bool {
+	sjp_ws(p)
+	if p.pos >= len(p.data) do return false
+	if p.data[p.pos] != '"' do return sjp_skip_value(p)
+	s, ok := sjp_read_str_alloc(p)
+	if !ok do return false
+	delete(dst^)
+	dst^ = s
+	return true
+}
+
+@(private = "file")
+sjp_val_str_tmp :: proc(p: ^Store_Json_Parser) -> (s: string, is_str: bool, ok: bool) {
+	sjp_ws(p)
+	if p.pos >= len(p.data) do return "", false, false
+	if p.data[p.pos] != '"' do return "", false, sjp_skip_value(p)
+	v, sok := sjp_read_str_tmp(p)
+	return v, sok, sok
+}
+
+@(private = "file")
+sjp_val_bool :: proc(p: ^Store_Json_Parser, fallback: bool) -> (val: bool, ok: bool) {
+	sjp_ws(p)
+	if p.pos >= len(p.data) do return fallback, false
+	c := p.data[p.pos]
+	if c == 't' && p.pos + 4 <= len(p.data) && string(p.data[p.pos:p.pos + 4]) == "true" {
+		p.pos += 4
+		return true, true
+	}
+	if c == 'f' && p.pos + 5 <= len(p.data) && string(p.data[p.pos:p.pos + 5]) == "false" {
+		p.pos += 5
+		return false, true
+	}
+	return fallback, sjp_skip_value(p)
+}
+
+@(private = "file")
+sjp_val_i64 :: proc(p: ^Store_Json_Parser, fallback: i64) -> (val: i64, ok: bool) {
+	sjp_ws(p)
+	if p.pos >= len(p.data) do return fallback, false
+	c := p.data[p.pos]
+	if (c >= '0' && c <= '9') || c == '-' {
+		raw, iv, is_int, nok := sjp_scan_number(p)
+		if !nok do return fallback, false
+		if is_int do return iv, true
+		if f, fok := strconv.parse_f64(raw); fok do return i64(f), true
+		return fallback, true
+	}
+	return fallback, sjp_skip_value(p)
+}
+
+@(private = "file")
+sjp_val_int :: proc(p: ^Store_Json_Parser, fallback: int) -> (val: int, ok: bool) {
+	v, nok := sjp_val_i64(p, i64(fallback))
+	return int(v), nok
+}
+
+@(private = "file")
+sjp_val_enum :: proc(p: ^Store_Json_Parser, fallback: $T) -> (val: T, ok: bool) {
+	n, nok := sjp_val_int(p, int(fallback))
+	return n >= int(min(T)) && n <= int(max(T)) ? T(n) : fallback, nok
+}
+
+@(private = "file")
+sjp_val_f32 :: proc(p: ^Store_Json_Parser, fallback: f32) -> (val: f32, ok: bool) {
+	sjp_ws(p)
+	if p.pos >= len(p.data) do return fallback, false
+	c := p.data[p.pos]
+	if (c >= '0' && c <= '9') || c == '-' {
+		raw, iv, is_int, nok := sjp_scan_number(p)
+		if !nok do return fallback, false
+		if is_int do return f32(iv), true
+		if f, fok := strconv.parse_f64(raw); fok do return f32(f), true
+		return fallback, true
+	}
+	return fallback, sjp_skip_value(p)
+}
+
+@(private = "file")
+sjp_parse_prefs :: proc(p: ^Store_Json_Parser, pr: ^Store_Prefs) -> bool {
+	sjp_ws(p)
+	if p.pos >= len(p.data) do return false
+	if p.data[p.pos] != '{' do return sjp_skip_value(p)
+	p.pos += 1
+	sjp_ws(p)
+	if p.pos < len(p.data) && p.data[p.pos] == '}' {
+		p.pos += 1
+		return true
+	}
+	for {
+		sjp_ws(p)
+		key, kok := sjp_read_str_tmp(p)
+		if !kok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) || p.data[p.pos] != ':' do return false
+		p.pos += 1
+		vok := true
+		switch key {
+		case "onboarding_completed": pr.onboarding_completed, vok = sjp_val_bool(p, pr.onboarding_completed)
+		case "start_in_terminal":    pr.start_in_terminal, vok = sjp_val_bool(p, pr.start_in_terminal)
+		case "confirm_close":        pr.confirm_close, vok = sjp_val_bool(p, pr.confirm_close)
+		case "screensaver_off":      pr.screensaver_off, vok = sjp_val_bool(p, pr.screensaver_off)
+		case "prompt_suggestions":   pr.prompt_suggestions, vok = sjp_val_bool(p, pr.prompt_suggestions)
+		case "auto_resume_turns":    pr.auto_resume_turns, vok = sjp_val_bool(p, pr.auto_resume_turns)
+		case "dark_mode":            pr.dark_mode, vok = sjp_val_bool(p, pr.dark_mode)
+		case "theme_preset":         pr.theme_preset, vok = sjp_val_enum(p, pr.theme_preset)
+		case "tint_surfaces":        pr.tint_surfaces, vok = sjp_val_bool(p, pr.tint_surfaces)
+		case "full_width":           pr.full_width, vok = sjp_val_bool(p, pr.full_width)
+		case "ui_zoom":
+			v: f32
+			v, vok = sjp_val_f32(p, pr.ui_zoom)
+			pr.ui_zoom = v > 0 ? clamp(v, UI_ZOOM_MIN, UI_ZOOM_MAX) : 1.0
+		case "sidebar_side":         pr.sidebar_side, vok = sjp_val_enum(p, pr.sidebar_side)
+		case "sidebar_width":
+			v: f32
+			v, vok = sjp_val_f32(p, pr.sidebar_width)
+			pr.sidebar_width = clamp(v, SIDEBAR_WIDTH_MIN, SIDEBAR_WIDTH_MAX)
+		case "size_tier":            pr.size_tier, vok = sjp_val_enum(p, pr.size_tier)
+		case "locale":               pr.locale, vok = sjp_val_enum(p, pr.locale)
+		case "alerts_on":            pr.alerts_on, vok = sjp_val_bool(p, pr.alerts_on)
+		case "sounds_on":            pr.sounds_on, vok = sjp_val_bool(p, pr.sounds_on)
+		case "auto_speak":           pr.auto_speak, vok = sjp_val_bool(p, pr.auto_speak)
+		case "followup_mode":        pr.followup_mode, vok = sjp_val_enum(p, pr.followup_mode)
+		case "default_model":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			if is_s && len(s) > 0 {
+				delete(pr.default_model)
+				pr.default_model = strings.clone(s)
+			}
+		case "last_active_thread_id":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			delete(pr.last_active_thread_id)
+			pr.last_active_thread_id = is_s ? strings.clone(s) : ""
+		case "theme_auto":           pr.theme_auto, vok = sjp_val_bool(p, false)
+		case "theme_id":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			tid := is_s ? s : ""
+			if tid != pr.theme_id {
+				delete(pr.theme_id)
+				pr.theme_id = strings.clone(tid)
+			}
+		case "notify_bg_only":       pr.notify_bg_only, vok = sjp_val_bool(p, false)
+		case "notify_sounds":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			ns := is_s ? s : ""
+			if ns != pr.notify_sounds {
+				delete(pr.notify_sounds)
+				pr.notify_sounds = strings.clone(ns)
+			}
+		case "working_mark":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			pr.working_mark = mark_pattern_from_id(is_s ? s : "")
+		case "term_font_pt":
+			v: f32
+			v, vok = sjp_val_f32(p, 0)
+			pr.term_font_pt = term_font_clamp(v)
+		case "term_font_family":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			tf := term_font_normalize_family(is_s ? s : "")
+			if tf != pr.term_font_family {
+				delete(pr.term_font_family)
+				pr.term_font_family = strings.clone(tf)
+			}
+		case "code_font_family":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			cf := term_font_normalize_family(is_s ? s : "")
+			if cf != pr.code_font_family {
+				delete(pr.code_font_family)
+				pr.code_font_family = strings.clone(cf)
+			}
+		case "chat_text_size":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			pr.chat_text_size = chat_text_size_from_id(is_s ? s : "")
+		case "preferred_editor":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			pe := preferred_editor_normalize(is_s ? s : "")
+			if pe != pr.preferred_editor {
+				delete(pr.preferred_editor)
+				pr.preferred_editor = strings.clone(pe)
+			}
+		case "tts_voice":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			tv := pocket_voice_normalize_id(is_s ? s : "", context.temp_allocator)
+			if tv != pr.tts_voice {
+				delete(pr.tts_voice)
+				pr.tts_voice = strings.clone(tv)
+			}
+		case "speak_mode":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			sm := is_s ? s : ""
+			if sm != pr.speak_mode {
+				delete(pr.speak_mode)
+				pr.speak_mode = strings.clone(sm)
+			}
+		case:
+			vok = sjp_skip_value(p)
+		}
+		if !vok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) do return false
+		if p.data[p.pos] == ',' {
+			p.pos += 1
+			continue
+		}
+		if p.data[p.pos] == '}' {
+			p.pos += 1
+			return true
+		}
+		return false
+	}
+}
+
+@(private = "file")
+sjp_parse_mention :: proc(p: ^Store_Json_Parser, out: ^Message_Mention_Info) -> bool {
+	sjp_ws(p)
+	if p.pos >= len(p.data) do return false
+	if p.data[p.pos] != '{' do return sjp_skip_value(p)
+	p.pos += 1
+	sjp_ws(p)
+	if p.pos < len(p.data) && p.data[p.pos] == '}' {
+		p.pos += 1
+		return true
+	}
+	for {
+		sjp_ws(p)
+		key, kok := sjp_read_str_tmp(p)
+		if !kok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) || p.data[p.pos] != ':' do return false
+		p.pos += 1
+		vok := true
+		switch key {
+		case "is_cross_agent":   out.is_cross_agent, vok = sjp_val_bool(p, false)
+		case "sender_model_id":  vok = sjp_val_str(p, &out.sender_model_id)
+		case "target_model_id":  vok = sjp_val_str(p, &out.target_model_id)
+		case "reply_to_sender":  vok = sjp_val_str(p, &out.reply_to_sender)
+		case "reply_to_preview": vok = sjp_val_str(p, &out.reply_to_preview)
+		case "child_thread_id":  vok = sjp_val_str(p, &out.child_thread_id)
+		case "parent_thread_id": vok = sjp_val_str(p, &out.parent_thread_id)
+		case "pending":          out.pending, vok = sjp_val_bool(p, false)
+		case "failed":           out.failed, vok = sjp_val_bool(p, false)
+		case "error_text":       vok = sjp_val_str(p, &out.error_text)
+		case "relay":            out.relay, vok = sjp_val_bool(p, false)
+		case "agent_only":       out.agent_only, vok = sjp_val_bool(p, false)
+		case:                    vok = sjp_skip_value(p)
+		}
+		if !vok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) do return false
+		if p.data[p.pos] == ',' {
+			p.pos += 1
+			continue
+		}
+		if p.data[p.pos] == '}' {
+			p.pos += 1
+			return true
+		}
+		return false
+	}
+}
+
+@(private = "file")
+sjp_parse_turn_resume :: proc(p: ^Store_Json_Parser, tr: ^Thread_Turn_Resume) -> bool {
+	sjp_ws(p)
+	if p.pos >= len(p.data) do return false
+	if p.data[p.pos] != '{' do return sjp_skip_value(p)
+	p.pos += 1
+	tr^ = {}
+	sjp_ws(p)
+	if p.pos < len(p.data) && p.data[p.pos] == '}' {
+		p.pos += 1
+		return true
+	}
+	for {
+		sjp_ws(p)
+		key, kok := sjp_read_str_tmp(p)
+		if !kok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) || p.data[p.pos] != ':' do return false
+		p.pos += 1
+		vok := true
+		switch key {
+		case "status":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			tr.status = turn_resume_status_parse(is_s ? s : "")
+		case "reason":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			tr.reason = interrupt_reason_parse(is_s ? s : "")
+		case "pause_cause":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			tr.pause_cause = turn_pause_cause_parse(is_s ? s : "")
+		case "interrupted_at":  tr.interrupted_at, vok = sjp_val_i64(p, 0)
+		case "resumed_at":      tr.resumed_at, vok = sjp_val_i64(p, 0)
+		case "resume_attempts": tr.resume_attempts, vok = sjp_val_int(p, 0)
+		case "last_resume_at":  tr.last_resume_at, vok = sjp_val_i64(p, 0)
+		case "dismissed":       tr.dismissed, vok = sjp_val_bool(p, false)
+		case:                   vok = sjp_skip_value(p)
+		}
+		if !vok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) do return false
+		if p.data[p.pos] == ',' {
+			p.pos += 1
+			continue
+		}
+		if p.data[p.pos] == '}' {
+			p.pos += 1
+			return true
+		}
+		return false
+	}
+}
+
+@(private = "file")
+sjp_parse_message :: proc(p: ^Store_Json_Parser, msg: ^Store_Message) -> bool {
+	sjp_ws(p)
+	if p.pos >= len(p.data) || p.data[p.pos] != '{' do return false
+	p.pos += 1
+	sjp_ws(p)
+	if p.pos < len(p.data) && p.data[p.pos] == '}' {
+		p.pos += 1
+		return true
+	}
+	for {
+		sjp_ws(p)
+		key, kok := sjp_read_str_tmp(p)
+		if !kok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) || p.data[p.pos] != ':' do return false
+		p.pos += 1
+		vok := true
+		switch key {
+		case "from_user":   msg.from_user, vok = sjp_val_bool(p, false)
+		case "model_id":    vok = sjp_val_str(p, &msg.model_id)
+		case "text":        vok = sjp_val_str(p, &msg.text)
+		case "jid":         vok = sjp_val_str(p, &msg.jid)
+		case "started_at":  msg.started_at, vok = sjp_val_i64(p, 0)
+		case "worked_secs": msg.worked_secs, vok = sjp_val_int(p, 0)
+		case "att_refs":    msg.att_refs, vok = sjp_val_int(p, 0)
+		case "steps":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == '"' {
+							s, sok := sjp_read_str_alloc(p)
+							if !sok do return false
+							append(&msg.steps, s)
+						} else if !sjp_skip_value(p) {
+							return false
+						}
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' {
+							p.pos += 1
+							continue
+						}
+						if p.data[p.pos] == ']' {
+							p.pos += 1
+							break
+						}
+						return false
+					}
+				}
+			}
+		case "step_meta":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				clear(&msg.step_meta)
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						s, is_s, sok := sjp_val_str_tmp(p)
+						if !sok do return false
+						append(&msg.step_meta, step_meta_parse(is_s ? s : ""))
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' {
+							p.pos += 1
+							continue
+						}
+						if p.data[p.pos] == ']' {
+							p.pos += 1
+							break
+						}
+						return false
+					}
+				}
+			}
+		case "attachments":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == '"' {
+							s, sok := sjp_read_str_alloc(p)
+							if !sok do return false
+							if len(s) > 0 do append(&msg.attachments, s)
+						} else if !sjp_skip_value(p) {
+							return false
+						}
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' {
+							p.pos += 1
+							continue
+						}
+						if p.data[p.pos] == ']' {
+							p.pos += 1
+							break
+						}
+						return false
+					}
+				}
+			}
+		case "mention":
+			message_mention_info_destroy(&msg.mention)
+			vok = sjp_parse_mention(p, &msg.mention)
+		case "asked":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] != '{' {
+							if !sjp_skip_value(p) do return false
+						} else {
+							p.pos += 1
+							sjp_ws(p)
+							aa: Message_Ask_Answer
+							if p.pos < len(p.data) && p.data[p.pos] == '}' {
+								p.pos += 1
+							} else {
+								for {
+									sjp_ws(p)
+									ak, akok := sjp_read_str_tmp(p)
+									if !akok {
+										delete(aa.header); delete(aa.question); delete(aa.answer)
+										return false
+									}
+									sjp_ws(p)
+									if p.pos >= len(p.data) || p.data[p.pos] != ':' {
+										delete(aa.header); delete(aa.question); delete(aa.answer)
+										return false
+									}
+									p.pos += 1
+									aok := true
+									switch ak {
+									case "h": aok = sjp_val_str(p, &aa.header)
+									case "q": aok = sjp_val_str(p, &aa.question)
+									case "a": aok = sjp_val_str(p, &aa.answer)
+									case "d": aa.denied, aok = sjp_val_bool(p, false)
+									case:     aok = sjp_skip_value(p)
+									}
+									if !aok {
+										delete(aa.header); delete(aa.question); delete(aa.answer)
+										return false
+									}
+									sjp_ws(p)
+									if p.pos >= len(p.data) {
+										delete(aa.header); delete(aa.question); delete(aa.answer)
+										return false
+									}
+									if p.data[p.pos] == ',' {
+										p.pos += 1
+										continue
+									}
+									if p.data[p.pos] == '}' {
+										p.pos += 1
+										break
+									}
+									delete(aa.header); delete(aa.question); delete(aa.answer)
+									return false
+								}
+							}
+							if len(aa.question) > 0 || len(aa.answer) > 0 {
+								append(&msg.asked, aa)
+							} else {
+								delete(aa.header); delete(aa.question); delete(aa.answer)
+							}
+						}
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' {
+							p.pos += 1
+							continue
+						}
+						if p.data[p.pos] == ']' {
+							p.pos += 1
+							break
+						}
+						return false
+					}
+				}
+			}
+		case:
+			vok = sjp_skip_value(p)
+		}
+		if !vok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) do return false
+		if p.data[p.pos] == ',' {
+			p.pos += 1
+			continue
+		}
+		if p.data[p.pos] == '}' {
+			p.pos += 1
+			if len(msg.step_meta) > len(msg.steps) do resize(&msg.step_meta, len(msg.steps))
+			return true
+		}
+		return false
+	}
+}
+
+@(private = "file")
+sjp_parse_thread :: proc(p: ^Store_Json_Parser, th: ^Store_Thread) -> bool {
+	sjp_ws(p)
+	if p.pos >= len(p.data) || p.data[p.pos] != '{' do return false
+	p.pos += 1
+	th.steer_ok = true
+	th.live_from = -1
+	has_model_id := false
+	has_msg_all := false
+	wire_from := 0
+	wire_prefix, wire_all: State_Chain
+	sjp_ws(p)
+	if p.pos < len(p.data) && p.data[p.pos] == '}' {
+		p.pos += 1
+		th.model_id = strings.clone(DEFAULT_MODEL_ID)
+		return true
+	}
+	for {
+		sjp_ws(p)
+		key, kok := sjp_read_str_tmp(p)
+		if !kok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) || p.data[p.pos] != ':' do return false
+		p.pos += 1
+		vok := true
+		switch key {
+		case "id":                      vok = sjp_val_str(p, &th.id)
+		case "parent_id":               vok = sjp_val_str(p, &th.parent_id)
+		case "kind":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.kind = thread_kind_parse(is_s ? s : "")
+		case "group_idx":               th.group_idx, vok = sjp_val_int(p, 0)
+		case "title":                   vok = sjp_val_str(p, &th.title)
+		case "cwd":                     vok = sjp_val_str(p, &th.cwd)
+		case "model_id":
+			sjp_ws(p)
+			if p.pos < len(p.data) && p.data[p.pos] == '"' {
+				vok = sjp_val_str(p, &th.model_id)
+				has_model_id = true
+			} else {
+				vok = sjp_skip_value(p)
+			}
+		case "extra_args":              vok = sjp_val_str(p, &th.extra_args)
+		case "last_provider":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.last_provider = provider_parse(is_s ? s : "")
+		case "claude_sid":              vok = sjp_val_str(p, &th.claude_sid)
+		case "codex_sid":               vok = sjp_val_str(p, &th.codex_sid)
+		case "gemini_sid":              vok = sjp_val_str(p, &th.gemini_sid)
+		case "grok_sid":                vok = sjp_val_str(p, &th.grok_sid)
+		case "running":                 th.running, vok = sjp_val_bool(p, false)
+		case "background":              th.background, vok = sjp_val_bool(p, false)
+		case "live_ok":                 th.live_ok, vok = sjp_val_bool(p, false)
+		case "steer_ok":                th.steer_ok, vok = sjp_val_bool(p, true)
+		case "queue_held":              th.queue_held, vok = sjp_val_bool(p, false)
+		case "live_from":               th.live_from, vok = sjp_val_int(p, -1)
+		case "live_pid":
+			v: i64
+			v, vok = sjp_val_i64(p, 0)
+			th.live_pid = i32(v)
+		case "pinned":                  th.pinned, vok = sjp_val_bool(p, false)
+		case "archived":                th.archived, vok = sjp_val_bool(p, false)
+		case "named":                   th.named, vok = sjp_val_bool(p, false)
+		case "gemini_retrying":         th.gemini_retrying, vok = sjp_val_bool(p, false)
+		case "last_error":              vok = sjp_val_str(p, &th.last_error)
+		case "updated_at":              th.updated_at, vok = sjp_val_i64(p, 0)
+		case "parent_synced_msg_count": th.parent_synced_msg_count, vok = sjp_val_int(p, 0)
+		case "event_route_id":          vok = sjp_val_str(p, &th.event_route_id)
+		case "event_thread_key":        vok = sjp_val_str(p, &th.event_thread_key)
+		case "tainted":                 th.tainted, vok = sjp_val_bool(p, false)
+		case "taint_source":            vok = sjp_val_str(p, &th.taint_source)
+		case "taint_since_ms":          th.taint_since_ms, vok = sjp_val_i64(p, 0)
+		case "ctx_used":                th.ctx_used_tokens, vok = sjp_val_i64(p, 0)
+		case "ctx_window":              th.ctx_window_tokens, vok = sjp_val_i64(p, 0)
+		case "ctx_model":               vok = sjp_val_str(p, &th.ctx_model)
+		case "host":                    vok = sjp_val_str(p, &th.host)
+		case "remote_cwd":              vok = sjp_val_str(p, &th.remote_cwd)
+		case "origin":                  vok = sjp_val_str(p, &th.origin)
+		case "closed_bg":               th.closed_bg, vok = sjp_val_bool(p, false)
+		case "relay_held":              th.relay_held, vok = sjp_val_bool(p, false)
+		case "cwd_fixed":               th.cwd_fixed, vok = sjp_val_bool(p, false)
+		case "turn_by":                 vok = sjp_val_str(p, &th.turn_by)
+		case "task_by":                 vok = sjp_val_str(p, &th.task_by)
+		case "result_schema":           vok = sjp_val_str(p, &th.result_schema)
+		case "result":                  vok = sjp_val_str(p, &th.result)
+		case "notify_on_completion":    th.notify_on_completion, vok = sjp_val_bool(p, false)
+		case "notify_caller_id":        vok = sjp_val_str(p, &th.notify_caller_id)
+		case "notify_completion_sent":  th.notify_completion_sent, vok = sjp_val_bool(p, false)
+		// limit_parse_thread_json
+		case "limit_at":                th.limit.resume_at, vok = sjp_val_i64(p, 0)
+		case "limit_known":             th.limit.reset_known, vok = sjp_val_bool(p, false)
+		case "limit_switch":            th.limit.switching, vok = sjp_val_bool(p, false)
+		case "limit_resumed":           th.limit.resumed_at, vok = sjp_val_i64(p, 0)
+		case "limit_rotated":           th.limit.rotated_at, vok = sjp_val_i64(p, 0)
+		case "limit_to":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.limit.rotated_len = copy(th.limit.rotated_buf[:], is_s ? s : "")
+		// turn_resume_parse_thread_json
+		case "turn_resume":             vok = sjp_parse_turn_resume(p, &th.turn_resume)
+		// acp_parse_thread_json
+		case "acp_agent":               vok = sjp_val_str(p, &th.acp_agent)
+		case "acp_sid":                 vok = sjp_val_str(p, &th.acp_sid)
+		// code_mode_parse_thread_json
+		case "code_mode":               th.code_mode, vok = sjp_val_bool(p, false)
+		// approvals_parse_thread_json
+		case "perm_mode":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			th.perm_mode = perm_mode_parse(is_s ? s : "")
+		case "tool_approvals":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] != '{' {
+							if !sjp_skip_value(p) do return false
+						} else {
+							p.pos += 1
+							sjp_ws(p)
+							ta := Tool_Approval{msg_idx = -1}
+							if p.pos < len(p.data) && p.data[p.pos] == '}' {
+								p.pos += 1
+							} else {
+								for {
+									sjp_ws(p)
+									tk, tkok := sjp_read_str_tmp(p)
+									if !tkok { tool_approval_destroy(&ta); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) || p.data[p.pos] != ':' { tool_approval_destroy(&ta); return false }
+									p.pos += 1
+									tok := true
+									switch tk {
+									case "id":           tok = sjp_val_str(p, &ta.id)
+									case "tool_use_id":  tok = sjp_val_str(p, &ta.tool_use_id)
+									case "tool":         tok = sjp_val_str(p, &ta.tool)
+									case "title":        tok = sjp_val_str(p, &ta.title)
+									case "detail":       tok = sjp_val_str(p, &ta.detail)
+									case "reason":       tok = sjp_val_str(p, &ta.reason)
+									case "rule":         tok = sjp_val_str(p, &ta.rule_label)
+									case "preview":      tok = sjp_val_str(p, &ta.preview)
+									case "preview_path": tok = sjp_val_str(p, &ta.preview_path)
+									case "input":        tok = sjp_val_str(p, &ta.input)
+									case "msg_idx":      ta.msg_idx, tok = sjp_val_int(p, -1)
+									case "at":           ta.created_at, tok = sjp_val_i64(p, 0)
+									case "acp":          ta.acp, tok = sjp_val_bool(p, false)
+									case:                tok = sjp_skip_value(p)
+									}
+									if !tok { tool_approval_destroy(&ta); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) { tool_approval_destroy(&ta); return false }
+									if p.data[p.pos] == ',' { p.pos += 1; continue }
+									if p.data[p.pos] == '}' { p.pos += 1; break }
+									tool_approval_destroy(&ta)
+									return false
+								}
+							}
+							if len(ta.id) > 0 {
+								append(&th.tool_approvals, ta)
+							} else {
+								tool_approval_destroy(&ta)
+							}
+						}
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false
+					}
+				}
+			}
+		// setup_cards_parse_thread_json
+		case "setup_cards":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] != '{' {
+							if !sjp_skip_value(p) do return false
+						} else {
+							p.pos += 1
+							sjp_ws(p)
+							sc := Setup_Card{
+								needs     = setup_card_needs_from_str("install"),
+								state     = setup_card_state_from_str("pending"),
+								after_msg = -1,
+							}
+							has_kind := false
+							if p.pos < len(p.data) && p.data[p.pos] == '}' {
+								p.pos += 1
+							} else {
+								for {
+									sjp_ws(p)
+									sk, skok := sjp_read_str_tmp(p)
+									if !skok { setup_card_destroy(&sc); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) || p.data[p.pos] != ':' { setup_card_destroy(&sc); return false }
+									p.pos += 1
+									sok := true
+									switch sk {
+									case "id":             sok = sjp_val_str(p, &sc.id)
+									case "integration_id": sok = sjp_val_str(p, &sc.integration_id)
+									case "name":           sok = sjp_val_str(p, &sc.name)
+									case "kind":
+										sjp_ws(p)
+										if p.pos < len(p.data) && p.data[p.pos] == '"' {
+											sok = sjp_val_str(p, &sc.kind)
+											has_kind = true
+										} else {
+											sok = sjp_skip_value(p)
+										}
+									case "server_id":      sok = sjp_val_str(p, &sc.server_id)
+									case "source_name":    sok = sjp_val_str(p, &sc.source_name)
+									case "needs":
+										s, is_s, st_ok := sjp_val_str_tmp(p)
+										sok = st_ok
+										sc.needs = setup_card_needs_from_str(is_s ? s : "install")
+									case "oauth":          sc.oauth, sok = sjp_val_bool(p, false)
+									case "reason":         sok = sjp_val_str(p, &sc.reason)
+									case "state":
+										s, is_s, st_ok := sjp_val_str_tmp(p)
+										sok = st_ok
+										sc.state = setup_card_state_from_str(is_s ? s : "pending")
+									case "error_msg":      sok = sjp_val_str(p, &sc.error_msg)
+									case "after_msg":      sc.after_msg, sok = sjp_val_int(p, -1)
+									case "created_at":     sc.created_at, sok = sjp_val_i64(p, 0)
+									case "resumed":        sc.resumed, sok = sjp_val_bool(p, false)
+									case:                  sok = sjp_skip_value(p)
+									}
+									if !sok { setup_card_destroy(&sc); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) { setup_card_destroy(&sc); return false }
+									if p.data[p.pos] == ',' { p.pos += 1; continue }
+									if p.data[p.pos] == '}' { p.pos += 1; break }
+									setup_card_destroy(&sc)
+									return false
+								}
+							}
+							if len(sc.id) > 0 {
+								if !has_kind do sc.kind = strings.clone("mcp")
+								append(&th.setup_cards, sc)
+							} else {
+								setup_card_destroy(&sc)
+							}
+						}
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false
+					}
+				}
+			}
+		// ask_parse_thread_json (rare: delegate sub-value to existing helper via temp json.parse)
+		case "pending_ask":
+			sjp_ws(p)
+			v0 := p.pos
+			if !sjp_skip_value(p) do return false
+			raw := p.data[v0:p.pos]
+			if pv, perr := json.parse(raw, allocator = context.temp_allocator); perr == .None {
+				wrap := make(json.Object, 1, context.temp_allocator)
+				wrap["pending_ask"] = pv
+				pending_ask_destroy(&th.pending_ask)
+				ask_parse_thread_json(wrap, th)
+			}
+		// state_tail_parse_thread
+		case "msg_all":
+			has_msg_all = true
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			if is_s do wire_all.msgs, _ = strconv.parse_u64_of_base(s, 16)
+		case "refs_all":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			if is_s {
+				if r, rok := strconv.parse_u64_of_base(s, 16); rok do wire_all.refs = r
+			}
+		case "msg_from":
+			v: int
+			v, vok = sjp_val_int(p, 0)
+			wire_from = max(0, v)
+		case "msg_prefix":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			if is_s do wire_prefix.msgs, _ = strconv.parse_u64_of_base(s, 16)
+		case "refs_prefix":
+			s, is_s, sok := sjp_val_str_tmp(p)
+			vok = sok
+			if is_s {
+				if r, rok := strconv.parse_u64_of_base(s, 16); rok do wire_prefix.refs = r
+			}
+		case "messages":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					if cap(th.messages) == 0 do reserve(&th.messages, 16)
+					for {
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == '{' {
+							msg: Store_Message
+							if !sjp_parse_message(p, &msg) {
+								store_message_destroy(&msg)
+								return false
+							}
+							append(&th.messages, msg)
+						} else if !sjp_skip_value(p) {
+							return false
+						}
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false
+					}
+				}
+			}
+		case "queued":
+			sjp_ws(p)
+			if p.pos >= len(p.data) do return false
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(p)
+			} else {
+				p.pos += 1
+				sjp_ws(p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] != '{' {
+							if !sjp_skip_value(p) do return false
+						} else {
+							p.pos += 1
+							sjp_ws(p)
+							qm: Queued_Message
+							if p.pos < len(p.data) && p.data[p.pos] == '}' {
+								p.pos += 1
+							} else {
+								for {
+									sjp_ws(p)
+									qk, qkok := sjp_read_str_tmp(p)
+									if !qkok { queued_message_destroy(&qm); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) || p.data[p.pos] != ':' { queued_message_destroy(&qm); return false }
+									p.pos += 1
+									qok := true
+									switch qk {
+									case "id":         qok = sjp_val_str(p, &qm.id)
+									case "prompt":     qok = sjp_val_str(p, &qm.prompt)
+									case "model_id":   qok = sjp_val_str(p, &qm.model_id)
+									case "cwd":        qok = sjp_val_str(p, &qm.cwd)
+									case "extra_args": qok = sjp_val_str(p, &qm.extra_args)
+									case "queued_at":  qm.queued_at, qok = sjp_val_i64(p, 0)
+									case "jid":        qok = sjp_val_str(p, &qm.jid)
+									case "by":         qok = sjp_val_str(p, &qm.by)
+									case "steer":      qm.steer, qok = sjp_val_bool(p, false)
+									case "effort":
+										s, is_s, sok := sjp_val_str_tmp(p)
+										qok = sok
+										qm.effort, _ = effort_parse(is_s ? s : "")
+									case "attachments":
+										sjp_ws(p)
+										if p.pos >= len(p.data) { queued_message_destroy(&qm); return false }
+										if p.data[p.pos] != '[' {
+											qok = sjp_skip_value(p)
+										} else {
+											p.pos += 1
+											sjp_ws(p)
+											if p.pos < len(p.data) && p.data[p.pos] == ']' {
+												p.pos += 1
+											} else {
+												for {
+													sjp_ws(p)
+													if p.pos >= len(p.data) { queued_message_destroy(&qm); return false }
+													if p.data[p.pos] == '"' {
+														s, sok := sjp_read_str_alloc(p)
+														if !sok { queued_message_destroy(&qm); return false }
+														if len(s) > 0 do append(&qm.attachments, s)
+													} else if !sjp_skip_value(p) {
+														queued_message_destroy(&qm); return false
+													}
+													sjp_ws(p)
+													if p.pos >= len(p.data) { queued_message_destroy(&qm); return false }
+													if p.data[p.pos] == ',' { p.pos += 1; continue }
+													if p.data[p.pos] == ']' { p.pos += 1; break }
+													queued_message_destroy(&qm); return false
+												}
+											}
+										}
+									case:
+										qok = sjp_skip_value(p)
+									}
+									if !qok { queued_message_destroy(&qm); return false }
+									sjp_ws(p)
+									if p.pos >= len(p.data) { queued_message_destroy(&qm); return false }
+									if p.data[p.pos] == ',' { p.pos += 1; continue }
+									if p.data[p.pos] == '}' { p.pos += 1; break }
+									queued_message_destroy(&qm); return false
+								}
+							}
+							if len(qm.prompt) > 0 || len(qm.attachments) > 0 {
+								append(&th.queued, qm)
+							} else {
+								queued_message_destroy(&qm)
+							}
+						}
+						sjp_ws(p)
+						if p.pos >= len(p.data) do return false
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false
+					}
+				}
+			}
+		case:
+			vok = sjp_skip_value(p)
+		}
+		if !vok do return false
+		sjp_ws(p)
+		if p.pos >= len(p.data) do return false
+		if p.data[p.pos] == ',' {
+			p.pos += 1
+			continue
+		}
+		if p.data[p.pos] == '}' {
+			p.pos += 1
+			if !has_model_id do th.model_id = strings.clone(DEFAULT_MODEL_ID)
+			if has_msg_all do th.wire = Thread_Wire{tailed = true, from = wire_from, prefix = wire_prefix, all = wire_all}
+			return true
+		}
+		return false
+	}
+}
+
+@(private = "file")
+sjp_parse_state_bytes :: proc(data: []u8, out: ^Store_State, check_version: bool) -> (ok: bool, st: Store_Read) {
+	p := Store_Json_Parser{data = data}
+	sjp_ws(&p)
+	if p.pos >= len(p.data) || p.data[p.pos] != '{' do return false, .Corrupt
+	p.pos += 1
+	tmp: Store_State
+	store_state_init(&tmp)
+	defer if !ok do store_state_destroy(&tmp)
+
+	version_val := 1
+	version_valid := true
+
+	sjp_ws(&p)
+	if p.pos < len(p.data) && p.data[p.pos] == '}' {
+		p.pos += 1
+		sjp_ws(&p)
+		if p.pos != len(p.data) do return false, .Corrupt
+		if check_version && version_val != STORE_VERSION[.State] {
+			return false, version_val > STORE_VERSION[.State] ? .Newer : .Migrated
+		}
+		ok = true
+		store_state_destroy(out)
+		out^ = tmp
+		return true, .Ok
+	}
+
+	for {
+		sjp_ws(&p)
+		key, kok := sjp_read_str_tmp(&p)
+		if !kok do return false, .Corrupt
+		sjp_ws(&p)
+		if p.pos >= len(p.data) || p.data[p.pos] != ':' do return false, .Corrupt
+		p.pos += 1
+		vok := true
+		switch key {
+		case "version":
+			if check_version {
+				sjp_ws(&p)
+				if p.pos >= len(p.data) do return false, .Corrupt
+				c := p.data[p.pos]
+				if (c >= '0' && c <= '9') || c == '-' {
+					raw, iv, is_int, nok := sjp_scan_number(&p)
+					vok = nok
+					if nok {
+						if is_int {
+							version_val = int(iv)
+							version_valid = version_val >= 1
+						} else if f, fok := strconv.parse_f64(raw); fok {
+							from := int(f)
+							version_val = from
+							version_valid = from >= 1 && f64(from) == f
+						} else {
+							version_valid = false
+						}
+					}
+				} else {
+					version_valid = false
+					vok = sjp_skip_value(&p)
+				}
+			} else {
+				vok = sjp_skip_value(&p)
+			}
+		case "prefs":
+			vok = sjp_parse_prefs(&p, &tmp.prefs)
+		case "groups":
+			sjp_ws(&p)
+			if p.pos >= len(p.data) do return false, .Corrupt
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(&p)
+			} else {
+				p.pos += 1
+				sjp_ws(&p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(&p)
+						if p.pos >= len(p.data) do return false, .Corrupt
+						if p.data[p.pos] != '{' {
+							if !sjp_skip_value(&p) do return false, .Corrupt
+						} else {
+							p.pos += 1
+							sjp_ws(&p)
+							g: Store_Group
+							if p.pos < len(p.data) && p.data[p.pos] == '}' {
+								p.pos += 1
+							} else {
+								for {
+									sjp_ws(&p)
+									gk, gkok := sjp_read_str_tmp(&p)
+									if !gkok { delete(g.name); delete(g.path); return false, .Corrupt }
+									sjp_ws(&p)
+									if p.pos >= len(p.data) || p.data[p.pos] != ':' { delete(g.name); delete(g.path); return false, .Corrupt }
+									p.pos += 1
+									gok := true
+									switch gk {
+									case "name": gok = sjp_val_str(&p, &g.name)
+									case "path":
+										s, is_s, sok := sjp_val_str_tmp(&p)
+										gok = sok
+										if is_s {
+											delete(g.path)
+											g.path = strings.clone(path_clean(s))
+										}
+									case "perm_mode":
+										s, is_s, sok := sjp_val_str_tmp(&p)
+										gok = sok
+										g.perm_mode = perm_mode_parse(is_s ? s : "")
+									case:
+										gok = sjp_skip_value(&p)
+									}
+									if !gok { delete(g.name); delete(g.path); return false, .Corrupt }
+									sjp_ws(&p)
+									if p.pos >= len(p.data) { delete(g.name); delete(g.path); return false, .Corrupt }
+									if p.data[p.pos] == ',' { p.pos += 1; continue }
+									if p.data[p.pos] == '}' { p.pos += 1; break }
+									delete(g.name); delete(g.path); return false, .Corrupt
+								}
+							}
+							append(&tmp.groups, g)
+						}
+						sjp_ws(&p)
+						if p.pos >= len(p.data) do return false, .Corrupt
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false, .Corrupt
+					}
+				}
+			}
+		case "threads":
+			sjp_ws(&p)
+			if p.pos >= len(p.data) do return false, .Corrupt
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(&p)
+			} else {
+				p.pos += 1
+				sjp_ws(&p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					if cap(tmp.threads) == 0 do reserve(&tmp.threads, 16)
+					for {
+						sjp_ws(&p)
+						if p.pos >= len(p.data) do return false, .Corrupt
+						if p.data[p.pos] == '{' {
+							th: Store_Thread
+							if !sjp_parse_thread(&p, &th) {
+								store_thread_destroy(&th)
+								return false, .Corrupt
+							}
+							append(&tmp.threads, th)
+						} else if !sjp_skip_value(&p) {
+							return false, .Corrupt
+						}
+						sjp_ws(&p)
+						if p.pos >= len(p.data) do return false, .Corrupt
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false, .Corrupt
+					}
+				}
+			}
+		case "pending_approvals":
+			sjp_ws(&p)
+			if p.pos >= len(p.data) do return false, .Corrupt
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(&p)
+			} else {
+				p.pos += 1
+				sjp_ws(&p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(&p)
+						if p.pos >= len(p.data) do return false, .Corrupt
+						if p.data[p.pos] != '{' {
+							if !sjp_skip_value(&p) do return false, .Corrupt
+						} else {
+							p.pos += 1
+							sjp_ws(&p)
+							pa := Pending_Approval{status = .Pending}
+							if p.pos < len(p.data) && p.data[p.pos] == '}' {
+								p.pos += 1
+							} else {
+								for {
+									sjp_ws(&p)
+									pk, pkok := sjp_read_str_tmp(&p)
+									if !pkok { pending_approval_destroy(&pa); return false, .Corrupt }
+									sjp_ws(&p)
+									if p.pos >= len(p.data) || p.data[p.pos] != ':' { pending_approval_destroy(&pa); return false, .Corrupt }
+									p.pos += 1
+									pok := true
+									switch pk {
+									case "id":               pok = sjp_val_str(&p, &pa.id)
+									case "thread_id":        pok = sjp_val_str(&p, &pa.thread_id)
+									case "source_name":      pok = sjp_val_str(&p, &pa.source_name)
+									case "action_kind":
+										s, is_s, sok := sjp_val_str_tmp(&p)
+										pok = sok
+										pa.action_kind = outbound_action_parse(is_s ? s : "")
+									case "target_label":     pok = sjp_val_str(&p, &pa.target_label)
+									case "channel_or_url":   pok = sjp_val_str(&p, &pa.channel_or_url)
+									case "thread_ts_or_ref": pok = sjp_val_str(&p, &pa.thread_ts_or_ref)
+									case "draft_text":       pok = sjp_val_str(&p, &pa.draft_text)
+									case "status":
+										s, is_s, sok := sjp_val_str_tmp(&p)
+										pok = sok
+										pa.status = approval_status_from_str(is_s ? s : "pending")
+									case "error_msg":        pok = sjp_val_str(&p, &pa.error_msg)
+									case "created_ms":       pa.created_ms, pok = sjp_val_i64(&p, 0)
+									case:                    pok = sjp_skip_value(&p)
+									}
+									if !pok { pending_approval_destroy(&pa); return false, .Corrupt }
+									sjp_ws(&p)
+									if p.pos >= len(p.data) { pending_approval_destroy(&pa); return false, .Corrupt }
+									if p.data[p.pos] == ',' { p.pos += 1; continue }
+									if p.data[p.pos] == '}' { p.pos += 1; break }
+									pending_approval_destroy(&pa); return false, .Corrupt
+								}
+							}
+							append(&tmp.pending_approvals, pa)
+						}
+						sjp_ws(&p)
+						if p.pos >= len(p.data) do return false, .Corrupt
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false, .Corrupt
+					}
+				}
+			}
+		case "perm_default":
+			s, is_s, sok := sjp_val_str_tmp(&p)
+			vok = sok
+			tmp.perm_default = perm_mode_parse(is_s ? s : "")
+		case "approval_rules":
+			sjp_ws(&p)
+			if p.pos >= len(p.data) do return false, .Corrupt
+			if p.data[p.pos] != '[' {
+				vok = sjp_skip_value(&p)
+			} else {
+				p.pos += 1
+				sjp_ws(&p)
+				if p.pos < len(p.data) && p.data[p.pos] == ']' {
+					p.pos += 1
+				} else {
+					for {
+						sjp_ws(&p)
+						if p.pos >= len(p.data) do return false, .Corrupt
+						if p.data[p.pos] != '{' {
+							if !sjp_skip_value(&p) do return false, .Corrupt
+						} else {
+							p.pos += 1
+							sjp_ws(&p)
+							r: Approval_Rule
+							if p.pos < len(p.data) && p.data[p.pos] == '}' {
+								p.pos += 1
+							} else {
+								for {
+									sjp_ws(&p)
+									rk, rkok := sjp_read_str_tmp(&p)
+									if !rkok { delete(r.project); delete(r.tool); delete(r.pattern); return false, .Corrupt }
+									sjp_ws(&p)
+									if p.pos >= len(p.data) || p.data[p.pos] != ':' { delete(r.project); delete(r.tool); delete(r.pattern); return false, .Corrupt }
+									p.pos += 1
+									rok := true
+									switch rk {
+									case "project": rok = sjp_val_str(&p, &r.project)
+									case "tool":    rok = sjp_val_str(&p, &r.tool)
+									case "pattern": rok = sjp_val_str(&p, &r.pattern)
+									case "exact":   r.exact, rok = sjp_val_bool(&p, false)
+									case:           rok = sjp_skip_value(&p)
+									}
+									if !rok { delete(r.project); delete(r.tool); delete(r.pattern); return false, .Corrupt }
+									sjp_ws(&p)
+									if p.pos >= len(p.data) { delete(r.project); delete(r.tool); delete(r.pattern); return false, .Corrupt }
+									if p.data[p.pos] == ',' { p.pos += 1; continue }
+									if p.data[p.pos] == '}' { p.pos += 1; break }
+									delete(r.project); delete(r.tool); delete(r.pattern); return false, .Corrupt
+								}
+							}
+							if len(r.project) > 0 && len(r.tool) > 0 && approval_rule_valid(&r) {
+								append(&tmp.approval_rules, r)
+							} else {
+								delete(r.project); delete(r.tool); delete(r.pattern)
+							}
+						}
+						sjp_ws(&p)
+						if p.pos >= len(p.data) do return false, .Corrupt
+						if p.data[p.pos] == ',' { p.pos += 1; continue }
+						if p.data[p.pos] == ']' { p.pos += 1; break }
+						return false, .Corrupt
+					}
+				}
+			}
+		case:
+			vok = sjp_skip_value(&p)
+		}
+		if !vok do return false, .Corrupt
+		sjp_ws(&p)
+		if p.pos >= len(p.data) do return false, .Corrupt
+		if p.data[p.pos] == ',' {
+			p.pos += 1
+			continue
+		}
+		if p.data[p.pos] == '}' {
+			p.pos += 1
+			sjp_ws(&p)
+			if p.pos != len(p.data) do return false, .Corrupt
+			if check_version {
+				if !version_valid do return false, .Corrupt
+				if version_val > STORE_VERSION[.State] do return false, .Newer
+				if version_val < STORE_VERSION[.State] do return false, .Migrated
+			}
+			for &th in tmp.threads do if th.group_idx < 0 || th.group_idx >= len(tmp.groups) do th.group_idx = -1
+			ok = true
+			store_state_destroy(out)
+			out^ = tmp
+			return true, .Ok
+		}
+		return false, .Corrupt
+	}
+}
+
 store_state_parse_json :: proc(data: []u8, out: ^Store_State) -> bool {
-	val, err := json.parse(data)
-	if err != .None do return false
-	defer json.destroy_value(val)
-	root, is_obj := val.(json.Object)
-	if !is_obj do return false
-	return store_state_parse_whole(root, out)
+	ok, _ := sjp_parse_state_bytes(data, out, check_version = false)
+	return ok
 }
 
 store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running := false) -> bool {
@@ -1164,9 +2985,17 @@ store_state_save_atomic :: proc(path: string, s: ^Store_State, include_running :
 
 // For anyone but the daemon: what the file says, or false.
 store_state_load :: proc(path: string, out: ^Store_State) -> bool {
-	root, _ := store_read(.State, path, context.allocator)
-	defer json.destroy_value(root)
-	return root != nil && store_state_parse_whole(root, out)
+	data, err := os.read_entire_file_from_path(path, context.allocator)
+	if err != nil do return false
+	defer delete(data)
+	ok, st := sjp_parse_state_bytes(data, out, check_version = true)
+	if ok do return true
+	if st == .Migrated {
+		root, _ := store_parse(.State, data, "", context.allocator)
+		defer json.destroy_value(root)
+		return root != nil && store_state_parse_whole(root, out)
+	}
+	return false
 }
 
 // The daemon's own file, once at boot (store_file.odin).
@@ -1203,7 +3032,7 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 		group_idx     = 0,
 		title         = strings.clone("Refactor \"quote\"\nnewline"),
 		model_id      = strings.clone("claude-haiku-4-5"),
-		last_provider = strings.clone("claude"),
+		last_provider = .Claude,
 		claude_sid    = strings.clone("sid-claude-abc"),
 		gemini_sid    = strings.clone("sid-gem-xyz"),
 		running       = true,
@@ -1244,6 +3073,292 @@ test_state_store_roundtrip_and_atomic_save :: proc(t: ^testing.T) {
 	testing.expect_value(t, len(loaded.threads[0].messages), 1)
 	testing.expect_value(t, len(loaded.threads[0].messages[0].steps), 1)
 	testing.expect_value(t, loaded.threads[0].messages[0].steps[0], "Read src/main.odin")
+}
+
+@(test)
+test_state_store_streaming_parity_and_edges :: proc(t: ^testing.T) {
+	defer free_all(context.temp_allocator)
+	s: Store_State
+	store_state_init(&s)
+	defer store_state_destroy(&s)
+
+	s.prefs.onboarding_completed = true
+	s.prefs.dark_mode = false
+	s.prefs.theme_preset = .Tokyo_Night
+	s.prefs.tint_surfaces = true
+	s.prefs.full_width = true
+	s.prefs.ui_zoom = 1.25
+	s.prefs.sidebar_side = .Right
+	s.prefs.sidebar_width = 280.5
+	s.prefs.size_tier = .Compact
+	s.prefs.locale = .ZH
+	s.prefs.auto_speak = true
+	s.prefs.speak_mode = strings.clone("all_chats")
+	s.prefs.tts_voice = strings.clone("pocket:alba")
+	s.prefs.followup_mode = .Steer
+	s.prefs.theme_auto = true
+	s.prefs.start_in_terminal = true
+	s.prefs.confirm_close = true
+	s.prefs.screensaver_off = true
+	s.prefs.prompt_suggestions = true
+	s.prefs.auto_resume_turns = false
+	s.prefs.notify_bg_only = true
+	delete(s.prefs.default_model)
+	s.prefs.default_model = strings.clone("claude-opus-5-5")
+	s.prefs.last_active_thread_id = strings.clone("t-rich")
+	s.prefs.theme_id = strings.clone("custom-theme")
+	s.prefs.notify_sounds = strings.clone("Glass,Basso,Ping")
+	s.prefs.term_font_pt = 14.5
+	s.prefs.term_font_family = strings.clone("JetBrains Mono")
+	s.prefs.code_font_family = strings.clone("Fira Code")
+	s.prefs.chat_text_size = .Large
+	s.prefs.preferred_editor = strings.clone("cursor")
+	s.perm_default = .Auto_Edit
+
+	append(&s.groups, Store_Group{name = strings.clone("api"), path = strings.clone("/tmp//api/"), perm_mode = .Plan})
+	append(&s.approval_rules, Approval_Rule{project = strings.clone("/tmp/api"), tool = strings.clone("Bash"), pattern = strings.clone("git status"), exact = true})
+
+	th := Store_Thread{
+		id                     = strings.clone("t-rich"),
+		parent_id              = strings.clone("t-parent"),
+		kind                   = .Chat,
+		group_idx              = 0,
+		title                  = strings.clone("Quote \"hi\"\t\\path\nemoji \U0001F680"),
+		cwd                    = strings.clone("/tmp/api"),
+		model_id               = strings.clone("claude-opus-5-5"),
+		extra_args             = strings.clone("--verbose"),
+		last_provider          = .Grok,
+		claude_sid             = strings.clone("csid"),
+		codex_sid              = strings.clone("xsid"),
+		gemini_sid             = strings.clone("gsid"),
+		grok_sid               = strings.clone("ksid"),
+		running                = true,
+		background             = true,
+		live_ok                = true,
+		steer_ok               = false,
+		queue_held             = true,
+		live_from              = 1,
+		live_pid               = 4242,
+		pinned                 = true,
+		named                  = true,
+		tainted                = true,
+		taint_source           = strings.clone("slack"),
+		taint_since_ms         = 123456,
+		ctx_used_tokens        = 4200,
+		ctx_window_tokens      = 200000,
+		ctx_model              = strings.clone("claude-opus-5-5"),
+		host                   = strings.clone("devbox"),
+		remote_cwd             = strings.clone("/home/u/api"),
+		origin                 = strings.clone("git@example:api.git"),
+		cwd_fixed              = true,
+		relay_held             = true,
+		acp_agent              = strings.clone("acp-1"),
+		acp_sid                = strings.clone("asid-1"),
+		perm_mode              = .Plan,
+		code_mode              = true,
+		turn_by                = strings.clone("t-parent"),
+		task_by                = strings.clone("t-parent"),
+		result_schema          = strings.clone(`{"type":"object"}`),
+		result                 = strings.clone(`{"ok":true}`),
+		notify_on_completion   = true,
+		notify_caller_id       = strings.clone("t-caller"),
+		notify_completion_sent = true,
+		updated_at             = 1796218000,
+		turn_resume            = Thread_Turn_Resume{
+			status          = .Resumed,
+			reason          = .Unexpected,
+			pause_cause     = .Crash_Loop,
+			interrupted_at  = 1796217000,
+			resumed_at      = 1796217100,
+			resume_attempts = 2,
+			last_resume_at  = 1796217090,
+			dismissed       = true,
+		},
+	}
+	th.limit.resume_at = 1800000000
+	th.limit.reset_known = true
+	th.limit.resumed_at = 1799999999
+	th.limit.rotated_at = 1799999000
+	th.limit.rotated_len = copy(th.limit.rotated_buf[:], "acct-2")
+	append(&th.tool_approvals, Tool_Approval{
+		id = strings.clone("ta-1"), tool_use_id = strings.clone("tu-1"),
+		tool = strings.clone("Bash"), title = strings.clone("Run test"),
+		detail = strings.clone("odin test"), reason = strings.clone("verify"),
+		rule_label = strings.clone("odin test"), preview = strings.clone("+line\n-old"),
+		preview_path = strings.clone("src/main.odin"), input = strings.clone("{}"),
+		msg_idx = 0, created_at = 1796218001, acp = true,
+	})
+	append(&th.setup_cards, Setup_Card{
+		id = strings.clone("sc-1"), integration_id = strings.clone("slack"),
+		name = strings.clone("Slack"), kind = strings.clone("both"),
+		server_id = strings.clone("srv-1"), source_name = strings.clone("slack-events"),
+		needs = .Connect, oauth = true, reason = strings.clone("Read channel"),
+		state = .Pending, error_msg = strings.clone("auth needed"),
+		after_msg = 0, created_at = 1796218003, resumed = true,
+	})
+	m := Store_Message{
+		from_user   = false,
+		model_id    = strings.clone("claude-opus-5-5"),
+		text        = strings.clone("Hello \"world\"\nline2\t\b\f\r\\slash \u00e9 \U0001F600"),
+		started_at  = 1796218002,
+		worked_secs = 12,
+		att_refs    = 1,
+		jid         = strings.clone("j-1"),
+		mention     = Message_Mention_Info{
+			is_cross_agent   = true,
+			sender_model_id  = strings.clone("claude-opus-5-5"),
+			target_model_id  = strings.clone("codex"),
+			child_thread_id  = strings.clone("t-child"),
+			relay            = true,
+		},
+	}
+	append(&m.steps, strings.clone("Read a.odin"), strings.clone("Edit b.odin"))
+	append(&m.step_meta, Step_Meta{kind = .Narration}, Step_Meta{kind = .Edit, add = 5, del = 2})
+	append(&m.attachments, strings.clone("/tmp/img.png"))
+	append(&m.asked, Message_Ask_Answer{header = strings.clone("H"), question = strings.clone("Q?"), answer = strings.clone("A!"), denied = false})
+	append(&th.messages, m)
+	qm := Queued_Message{
+		id = strings.clone("q-1"), prompt = strings.clone("next prompt"),
+		model_id = strings.clone("claude-opus-5-5"), cwd = strings.clone("/tmp/api"),
+		extra_args = strings.clone("--fast"), queued_at = 1796218010, effort = .High,
+		jid = strings.clone("jq-1"), by = strings.clone("t-parent"), steer = true,
+	}
+	append(&qm.attachments, strings.clone("/tmp/q.png"))
+	append(&th.queued, qm)
+	append(&s.threads, th)
+	append(&s.pending_approvals, Pending_Approval{
+		id = strings.clone("pa-1"), thread_id = strings.clone("t-rich"),
+		source_name = strings.clone("slack"), action_kind = .Slack_Reply,
+		target_label = strings.clone("#dev"), channel_or_url = strings.clone("C123"),
+		thread_ts_or_ref = strings.clone("123.456"), draft_text = strings.clone("LGTM"),
+		status = .Approved, error_msg = strings.clone("none"), created_ms = 999999,
+	})
+
+	sb := strings.builder_make(context.temp_allocator)
+	tail := State_Tail{}
+	store_state_write_json(&sb, &s, include_running = true, for_clients = false, tail = &tail)
+	raw := transmute([]u8)strings.to_string(sb)
+
+	// Reference parse via core:encoding/json + store_state_parse_whole
+	ref_val, ref_err := json.parse(raw)
+	testing.expect_value(t, ref_err, json.Error.None)
+	defer json.destroy_value(ref_val)
+	ref_state: Store_State
+	defer store_state_destroy(&ref_state)
+	testing.expect(t, store_state_parse_whole(ref_val.(json.Object), &ref_state))
+
+	// Streaming parse via store_state_parse_json
+	fast_state: Store_State
+	defer store_state_destroy(&fast_state)
+	testing.expect(t, store_state_parse_json(raw, &fast_state))
+
+	sb_ref := strings.builder_make(context.temp_allocator)
+	sb_fast := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&sb_ref, &ref_state, include_running = true)
+	store_state_write_json(&sb_fast, &fast_state, include_running = true)
+	testing.expect_value(t, strings.to_string(sb_fast), strings.to_string(sb_ref))
+	testing.expect_value(t, fast_state.threads[0].wire, ref_state.threads[0].wire)
+	testing.expect_value(t, fast_state.groups[0].path, ref_state.groups[0].path)
+
+	// Unicode surrogate pairs & escapes (\uD83D\uDE80 == 🚀), step_meta before steps, wrong-typed fields, out-of-range group_idx.
+	tricky := `{"version":2,"prefs":{"ui_zoom":1.1,"last_active_thread_id":null},"threads":[{"id":"t1","group_idx":99,"title":"rocket \uD83D\uDE80 \u0041","messages":[{"step_meta":["n","e+3-1","c"],"steps":["s1","s2"],"text":"ok","started_at":"not-an-int"}]}]}`
+	ref2_val, ref2_err := json.parse(transmute([]u8)tricky)
+	testing.expect_value(t, ref2_err, json.Error.None)
+	defer json.destroy_value(ref2_val)
+	r2, f2: Store_State
+	defer { store_state_destroy(&r2); store_state_destroy(&f2) }
+	testing.expect(t, store_state_parse_whole(ref2_val.(json.Object), &r2))
+	testing.expect(t, store_state_parse_json(transmute([]u8)tricky, &f2))
+	testing.expect_value(t, f2.threads[0].title, "rocket \U0001F680 A")
+	testing.expect_value(t, f2.threads[0].group_idx, -1)
+	testing.expect_value(t, len(f2.threads[0].messages[0].step_meta), 2)
+	sbr2 := strings.builder_make(context.temp_allocator)
+	sbf2 := strings.builder_make(context.temp_allocator)
+	store_state_write_json(&sbr2, &r2, true)
+	store_state_write_json(&sbf2, &f2, true)
+	testing.expect_value(t, strings.to_string(sbf2), strings.to_string(sbr2))
+
+	// Invalid JSON must return false without clobbering `out` or leaking.
+	bad_inputs := []string{"", "[]", "{", `{"version":1} trailing`, `{"version":1,}`, `{"threads":[{"id":"bad\xescape"}]}`, `{"version":1e}`, "{\"a\":\"\n\"}"}
+	for bad in bad_inputs {
+		testing.expectf(t, !store_state_parse_json(transmute([]u8)bad, &f2), "must reject invalid JSON: %q", bad)
+	}
+	testing.expect_value(t, len(f2.threads), 1)
+
+	// Version check parity on store_state_load (newer / corrupt version rejected).
+	{
+		tmp_dir := fmt.tprintf("/tmp/diri-sjp-ver-%d", time.time_to_unix_nano(time.now()))
+		_ = os.make_directory(tmp_dir)
+		defer os.remove_all(tmp_dir)
+		p_newer := fmt.tprintf("%s/newer.json", tmp_dir)
+		p_badv := fmt.tprintf("%s/badv.json", tmp_dir)
+		_ = os.write_entire_file(p_newer, transmute([]u8)string(`{"version":99,"threads":"moved"}`))
+		_ = os.write_entire_file(p_badv, transmute([]u8)string(`{"version":1.5}`))
+		sv: Store_State
+		defer store_state_destroy(&sv)
+		testing.expect(t, !store_state_load(p_newer, &sv), "newer version must fail store_state_load")
+		testing.expect(t, !store_state_load(p_badv, &sv), "non-integer version must fail store_state_load")
+	}
+
+	if _, bench := os.lookup_env("DIRI_MICROBENCH", context.temp_allocator); bench {
+		// Microbenchmark on synthetic 300KB (~2000 msgs) and 10MB (~65000 msgs) states.
+		for target_msgs in ([]int{2000, 65000}) {
+			b := strings.builder_make(context.allocator)
+			defer strings.builder_destroy(&b)
+			strings.write_string(&b, `{"version":1,"prefs":{"onboarding_completed":true,"dark_mode":true},"groups":[{"name":"api","path":"/tmp/api"}],"threads":[{"id":"t-big","group_idx":0,"title":"Long thread","model_id":"claude-opus-5-5","messages":[`)
+			for mi in 0 ..< target_msgs {
+				if mi > 0 do strings.write_byte(&b, ',')
+				fmt.sbprintf(&b, `{{"from_user":%s,"model_id":"claude-opus-5-5","text":"Message %d line 1\\nline 2 with \"quotes\" and code ` + "`sum()`" + `","steps":["Read src/main.odin","Edit src/canvas.odin"],"started_at":%d,"worked_secs":3}}`,
+					mi % 2 == 0 ? "true" : "false", mi, 1796000000 + mi)
+			}
+			strings.write_string(&b, `]}]}`)
+			payload := transmute([]u8)strings.to_string(b)
+
+			reps := target_msgs <= 2000 ? 10 : 1
+			t0 := time.tick_now()
+			for _ in 0 ..< reps {
+				val, err := json.parse(payload)
+				testing.expect_value(t, err, json.Error.None)
+				st: Store_State
+				_ = store_state_parse_whole(val.(json.Object), &st)
+				store_state_destroy(&st)
+				json.destroy_value(val)
+			}
+			ref_ms := time.duration_milliseconds(time.tick_since(t0)) / f64(reps)
+
+			t1 := time.tick_now()
+			for _ in 0 ..< reps {
+				st: Store_State
+				ok := store_state_parse_json(payload, &st)
+				testing.expect(t, ok)
+				store_state_destroy(&st)
+			}
+			opt_ms := time.duration_milliseconds(time.tick_since(t1)) / f64(reps)
+
+			fmt.eprintfln("MICROBENCH store_state_parse_json (%d msgs, %.2f MB): baseline=%.2f ms, streaming=%.2f ms (%.2fx speedup)",
+				target_msgs, f64(len(payload)) / (1024 * 1024), ref_ms, opt_ms, ref_ms / max(opt_ms, 0.001))
+		}
+	}
+}
+
+// Reproduces the 2.0.10 daemon slice_bounds crash: clearing/replacing `m.text` between streaming
+// deltas (e.g. daemon_demote_text_into_steps on each tool call) used to double stale stream_buf_cap
+// every time until make([]u8, new_cap) hit OOM and copy(buf[cur_len:new_len], delta) trapped.
+@(test)
+test_store_message_append_text_after_replace_does_not_grow_cap_exponentially :: proc(t: ^testing.T) {
+	m: Store_Message
+	defer delete(m.text)
+	for _ in 0 ..< 40 {
+		store_message_append_text(&m, "hello ")
+		store_message_append_text(&m, "world")
+		testing.expect_value(t, m.text, "hello world")
+		testing.expect_value(t, m.stream_buf_cap, 256)
+		delete(m.text)
+		m.text = ""
+	}
+	store_message_append_text(&m, "final")
+	testing.expect_value(t, m.text, "final")
+	testing.expect_value(t, m.stream_buf_cap, 256)
 }
 
 // `"step_meta":["n","c","e+12-3",…]`, one token per step, written only when some kind is known.

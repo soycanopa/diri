@@ -20,7 +20,7 @@ import "core:testing"
 app_daemon_pump :: proc "c" () -> bool {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
-	if !g_app.client.connected do return true // the frame reconnects
+	if !daemon_client_connected(&g_app.client) do return true // the frame reconnects
 	visible := false
 	_ = daemon_client_poll(&g_app.client, &visible, pump_thread_on_screen)
 	diri_os_fd_watches_rearm() // socket drained: its next byte wakes us again
@@ -65,7 +65,6 @@ test_tagged_agent_text_draws_in_its_parent :: proc(t: ^testing.T) {
 	defer free(app)
 	app.agent_count = 1
 	a := &app.agents[0]
-	a.kind, a.term_slot, a.browser_slot, a.note_slot = .Chat, -1, -1, -1
 	a.id_len = copy(a.id_buf[:], "parent")
 	app.client.has_state = true
 	append(&app.client.state.threads, Store_Thread{id = "parent"})
@@ -89,7 +88,7 @@ test_poll_flags_only_on_screen_changes :: proc(t: ^testing.T) {
 	testing.expect_value(t, posix.pipe(&fds), posix.result.OK)
 	defer posix.close(fds[1])
 	diri_fd_set_blocking(i32(fds[0]), 0)
-	c.fd, c.connected = i32(fds[0]), true
+	c.fd = i32(fds[0])
 	send :: proc(fd: posix.FD, s: string) {posix.write(fd, raw_data(s), uint(len(s)))}
 	send(fds[1], `{"ev":"state","state":{"threads":[{"id":"shown","messages":[{"text":""},{"text":""}]},{"id":"hidden","messages":[{"text":""},{"text":""}]}]}}` + "\n")
 	vis := false
@@ -138,4 +137,14 @@ test_fast_delta_and_amortized_append_parity :: proc(t: ^testing.T) {
 	th.messages[1].text = strings.clone("replaced:")
 	testing.expect(t, daemon_client_apply_line(&c, `{"ev":"delta","thread_id":"t-stream","msg_idx":1,"text":"ok"}`))
 	testing.expect_value(t, th.messages[1].text, "replaced:ok")
+
+	// 4. Text set some other way before every delta: the buffer is sized from the text, so it never
+	// doubles a buffer it no longer has (that grew without bound and crashed on a long turn).
+	for i in 0 ..< 64 {
+		delete(th.messages[1].text)
+		th.messages[1].text = strings.clone("step")
+		testing.expect(t, daemon_client_apply_line(&c, `{"ev":"delta","thread_id":"t-stream","msg_idx":1,"text":"!"}`))
+	}
+	testing.expect_value(t, th.messages[1].text, "step!")
+	testing.expect(t, th.messages[1].stream_buf_cap <= 256)
 }

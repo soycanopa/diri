@@ -152,17 +152,17 @@ atr :: proc(loc: Locale, id: Acc_Str) -> string {
 }
 
 // Brand icon for an account provider (draw_agent_logo id).
-account_provider_logo :: proc(p: Account_Provider) -> i32 {
+account_provider_logo :: proc(p: Account_Provider) -> Logo_Kind {
 	switch p {
-	case .Claude: return 0
-	case .Codex:  return 1
-	case .Antigravity: return 3
-	case .Grok:   return 15
-	case .OpenCode: return 4
-	case .Muse:   return 16
-	case .MiniMax: return 17
+	case .Claude: return .Claude
+	case .Codex:  return .Codex
+	case .Antigravity: return .Gemini
+	case .Grok:   return .Grok
+	case .OpenCode: return .OpenCode
+	case .Muse:   return .Muse
+	case .MiniMax: return .MiniMax
 	}
-	return -1
+	return .None
 }
 
 account_provider_label_id :: proc(p: Account_Provider) -> Acc_Str {
@@ -202,6 +202,7 @@ acc_live_windows :: proc(p: Account_Provider, now: i64) -> string {
 	#partial switch p {
 	case .Claude: pl = &g_limits.claude
 	case .Codex:  pl = &g_limits.codex
+	case .Grok:   pl = &g_limits.grok
 	case:         return ""
 	}
 	parts := make([dynamic]string, 0, 3, context.temp_allocator)
@@ -264,7 +265,7 @@ acc_draw_cards :: proc(dl: ^Draw_List, loc: Locale, pane_r: Rect, th: ^Theme, mx
 		g_accp.add_r[k] = cr
 		hov := is_top && rect_contains(cr, mx, my)
 		draw_rect(dl, cr, hov ? th.active_fill : th.hover_fill, 12.0, hov ? th.border_strong : th.border, 1.0)
-		if logo := account_provider_logo(provs[k]); logo >= 0 {
+		if logo := account_provider_logo(provs[k]); logo != .None {
 			draw_agent_logo(dl, logo, cr.x + cr.w * 0.5, cr.y + 42.0, 28.0, agent_logo_tint(logo, th))
 		}
 		draw_text_center(dl, atr(loc, names[k]), Rect{cr.x + 8.0, cr.y + 68.0, cr.w - 16.0, 22.0}, 13.5, hov ? th.text : th.text_secondary, .Medium)
@@ -351,7 +352,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			rr := Rect{px, y, pw, row_h}
 			hov := is_top && rect_contains(rr, mx, my)
 			if hov do draw_rect(dl, rr, th.hover_fill, 10.0)
-			if logo := account_provider_logo(a.provider); logo >= 0 {
+			if logo := account_provider_logo(a.provider); logo != .None {
 				draw_agent_logo(dl, logo, rr.x + 23, rr.y + 25, 16.0, a.has_login ? agent_logo_tint(logo, th) : th.text_muted)
 			}
 			// Lines share the left column; row actions keep a fixed zone on the right.
@@ -479,7 +480,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 				g_accp.add_r[k] = br
 				hov := is_top && rect_contains(br, mx, my)
 				draw_rect(dl, br, hov ? th.hover_fill : Color{0, 0, 0, 0}, 15.0, hov ? th.border_strong : th.border, 1.0)
-				if logo := account_provider_logo(add_provs[k]); logo >= 0 {
+				if logo := account_provider_logo(add_provs[k]); logo != .None {
 					draw_agent_logo(dl, logo, br.x + ADD_PAD + ADD_LOGO * 0.5, br.y + 15.0, 14.0, agent_logo_tint(logo, th))
 				}
 				plus_cx := br.x + br.w - ADD_PAD - ADD_PLUS * 0.5

@@ -40,7 +40,6 @@ fam_result :: proc(fd: i32, session_id := "", err := "") {
 	daemon_send_line(fd, strings.to_string(sb))
 }
 
-@(private = "file")
 fam_reply_ok :: proc(reply: string) -> (o: json.Object, err: string) {
 	if len(reply) == 0 do return nil, "Terminals aren't available in this daemon"
 	v, perr := json.parse(transmute([]u8)reply, allocator = context.temp_allocator)
@@ -233,7 +232,7 @@ fam_tag_agent_op :: proc(d: ^Daemon, client_fd: i32, obj: json.Object) -> bool {
 		inject_at(&d.state.threads, 0, Store_Thread{
 			id         = fmt.aprintf("t-%d-%d", diri_now_unix(), d.next_seq),
 			parent_id  = strings.clone(parent),
-			kind       = strings.clone("chat"),
+			kind       = .Chat,
 			group_idx  = gidx,
 			title      = clean_provisional_title(prompt, context.allocator),
 			cwd        = strings.clone(cwd),
@@ -275,12 +274,13 @@ fam_turn_started :: proc(th: ^Store_Thread, by: string) {
 
 // daemon_finish_job, after a usage limit had its say: a paused turn's reply comes when it resumes.
 fam_turn_finished :: proc(d: ^Daemon, th: ^Store_Thread, job: ^Daemon_Job) {
+	if th.notify_completion_sent && th.notify_caller_id == th.parent_id do return
 	if len(th.parent_id) == 0 || th.turn_by != th.parent_id do return
 	if job.stopped_by_user || th.limit.resume_at > 0 do return
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return
-	if len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 do return
+	if len(strings.trim_space(th.messages[job.msg_idx].text)) == 0 && len(th.result_schema) == 0 do return
 	if store_find_thread(&d.state, th.parent_id) >= 0 do return // a chat: daemon_finish_job adds the message
-	_ = fam_post(d, th.parent_id, th.id, th.messages[job.msg_idx].text, .Finished)
+	_ = fam_post(d, th.parent_id, th.id, result_with_reply(th, th.messages[job.msg_idx].text), .Finished)
 }
 
 // report_to_parent when the parent is a terminal. False otherwise.
@@ -307,7 +307,7 @@ Fam_Mcp_Term :: struct {
 	busy:              bool,
 }
 
-FAM_MCP_TOOLS_JSON :: `{"name":"diri_set_parent","description":"Nest a session under another in the sidebar, or move it to the top level. Sessions you open are nested already.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"Default: the calling session."},"parent_session_id":{"type":"string","description":"Empty string: top level."}},"required":["parent_session_id"]}}`
+FAM_MCP_TOOLS_JSON :: `{"name":"diri_set_parent","description":"Nest a session under another in the sidebar, or move it to the top level. Sessions you open are nested already.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string","description":"Default: the calling session."},"parent_session_id":{"type":"string","description":"Empty string: top level."}},"required":["parent_session_id"]}},{"name":"diri_send_keys","description":"Press keys in a terminal tab, e.g. to answer its prompt.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"keys":{"type":"array","items":{"type":"string"},"description":"enter, esc, up, down, ctrl-c... or text"}},"required":["session_id","keys"]}}`
 
 // Adds the daemon's terminals to a state snapshot, so every tool that looks sessions up finds them.
 // A daemon without the terminal service simply has none.
@@ -398,12 +398,50 @@ fam_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, allo
 		return text, is_error, true
 	}
 	id := strings.trim_space(json_obj_str(args, "session_id", ""))
-	if !term_id_is_terminal(id) do return "", false, false // terminal ids: dterm_new_id
 	fail :: proc(msg: string, allocator: mem.Allocator) -> (string, bool, bool) {
 		return strings.clone(msg, allocator), true, true
 	}
+	if !term_id_is_terminal(id) { // terminal ids: dterm_new_id
+		switch tool {
+		case "diri_send_keys": return fail("diri_send_keys presses keys in terminal tabs (claude, codex, agy, shell...). A chat takes diri_send_message.", allocator)
+		case "diri_send_message":
+			if json_obj_bool(args, "unqueue", false) do return fail("unqueue takes back messages waiting for a terminal tab; a chat's queue is cleared in its own tab.", allocator)
+		}
+		return "", false, false
+	}
 	switch tool {
+	case "diri_send_keys":
+		if id == srv.caller_session_id do return fail("diri_send_keys cannot target the calling session", allocator)
+		keys := make([dynamic]string, 0, 8, context.temp_allocator)
+		#partial switch kv in args["keys"] {
+		case json.Array:
+			for k in kv do if ks, is_s := k.(json.String); is_s do append(&keys, string(ks))
+		case json.String:
+			append(&keys, string(kv))
+		}
+		if len(keys) == 0 do return fail("Missing required argument: keys (e.g. [\"enter\"] or [\"1\"])", allocator)
+		if _, err := fam_keys_bytes(keys[:], false); len(err) > 0 do return fail(err, allocator)
+		x := strings.builder_make(context.temp_allocator)
+		strings.write_string(&x, `,"keys":[`)
+		for k, i in keys {
+			if i > 0 do strings.write_byte(&x, ',')
+			json_write_str(&x, k)
+		}
+		strings.write_byte(&x, ']')
+		o, err := fam_mcp_ask(srv, "term_keys", id, strings.to_string(x))
+		if len(err) > 0 do return fail(err, allocator)
+		return fmt.aprintf(`{{"ok":true,"session_id":"%s","pressed":%d,"note":"Read it with diri_read_session to see what changed."}}`, id, json_obj_int(o, "pressed", len(keys)), allocator = allocator), false, true
+
+	case "diri_unqueue": // diri_send_message with "unqueue"
+		x := strings.builder_make(context.temp_allocator)
+		strings.write_string(&x, `,"from":`)
+		json_write_str(&x, srv.caller_session_id)
+		o, err := fam_mcp_ask(srv, "term_unqueue", id, strings.to_string(x))
+		if len(err) > 0 do return fail(err, allocator)
+		return fmt.aprintf(`{{"ok":true,"session_id":"%s","removed":%d,"typed_already":%d}}`, id, json_obj_int(o, "removed", 0), json_obj_int(o, "typed", 0), allocator = allocator), false, true
+
 	case "diri_send_message", "send_prompt":
+		if json_obj_bool(args, "unqueue", false) do return fam_mcp_dispatch(srv, "diri_unqueue", args, allocator)
 		text := strings.trim_space(json_obj_str(args, "prompt", json_obj_str(args, "text", "")))
 		if len(text) == 0 do return fail("Missing required argument: prompt", allocator)
 		if id == srv.caller_session_id do return fail("diri_send_message cannot target the calling session", allocator)
@@ -430,7 +468,11 @@ fam_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, allo
 		if why := json_obj_str(o, "waiting_for", ""); len(why) > 0 {
 			strings.write_string(&out, `,"waiting_for":`)
 			json_write_str(&out, why)
-			strings.write_string(&out, `,"note":"It is delivered by itself once that changes."`)
+			if strings.contains(why, "prompt is open") {
+				strings.write_string(&out, `,"note":"It is delivered by itself once the prompt closes. To answer the prompt, read it with diri_read_session and press keys with diri_send_keys. To take this message back, diri_send_message with unqueue."`)
+			} else {
+				strings.write_string(&out, `,"note":"It is delivered by itself once that changes. To take it back, diri_send_message with unqueue."`)
+			}
 		}
 		strings.write_byte(&out, '}')
 		return strings.to_string(out), false, true
@@ -454,17 +496,26 @@ fam_mcp_dispatch :: proc(srv: ^Mcp_Server, tool: string, args: json.Object, allo
 		for {
 			virtual.arena_free_all(&scratch)
 			if mcp_wait_cancelled(srv) do return fail("Cancelled", allocator)
-			o, err := fam_mcp_ask(srv, "term_read", id, `,"max_chars":16000`)
+			res, done, err := fam_mcp_wait_poll(srv, id, waited >= timeout_s, allocator)
 			if len(err) > 0 do return fail(err, allocator)
-			// A question needs a person: waiting longer wouldn't end it.
-			stop := json_obj_str(o, "status", "") == "needs_input"
-			if !json_obj_bool(o, "busy", false) || stop do return fam_mcp_read_json(o, true, allocator, settled = !stop), false, true
-			if waited >= timeout_s do return fam_mcp_read_json(o, true, allocator, settled = false, timed_out = true), false, true
+			if done do return res, false, true
 			diri_sleep_ms(250)
 			waited += 0.25
 		}
 	}
 	return "", false, false
+}
+
+// One look at a terminal someone waits for. `done`: it has finished, it needs a person, or (`last`) the
+// time is up.
+fam_mcp_wait_poll :: proc(srv: ^Mcp_Server, id: string, last: bool, allocator: mem.Allocator) -> (res: string, done: bool, err: string) {
+	o, e := fam_mcp_ask(srv, "term_read", id, `,"max_chars":16000`)
+	if len(e) > 0 do return "", false, e
+	// A question needs a person: waiting longer wouldn't end it.
+	stop := json_obj_str(o, "status", "") == "needs_input"
+	if !json_obj_bool(o, "busy", false) || stop do return fam_mcp_read_json(o, true, allocator, settled = !stop), true, ""
+	if last do return fam_mcp_read_json(o, true, allocator, settled = false, timed_out = true), true, ""
+	return "", false, ""
 }
 
 @(private = "file")
@@ -517,9 +568,11 @@ fam_mcp_set_parent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 
 // The caller has just read a child's reply: don't type it into the caller's prompt as well.
 fam_mcp_seen :: proc(srv: ^Mcp_Server, args: json.Object) {
-	if !term_id_is_terminal(srv.caller_session_id) do return
-	child := strings.trim_space(json_obj_str(args, "session_id", ""))
-	if len(child) == 0 do return
+	fam_mcp_seen_id(srv, strings.trim_space(json_obj_str(args, "session_id", "")))
+}
+
+fam_mcp_seen_id :: proc(srv: ^Mcp_Server, child: string) {
+	if !term_id_is_terminal(srv.caller_session_id) || len(child) == 0 do return
 	x := strings.builder_make(context.temp_allocator)
 	strings.write_string(&x, `,"from":`)
 	json_write_str(&x, child)
@@ -534,7 +587,7 @@ fam_mcp_result :: proc(line: string) -> (id, err: string) {
 
 // Ops the daemon always answers with mcp_result: a state frame from some other change isn't it.
 fam_mcp_has_result :: proc(op_json: string) -> bool {
-	for op in ([]string{"open_session", "tag_agent", "set_parent", "report_to_parent", "split_pane", "open_tool_tab"}) {
+	for op in ([]string{"open_session", "tag_agent", "set_parent", "report_to_parent", "submit_result", "split_pane", "open_tool_tab", "open_browser_url"}) {
 		if strings.has_prefix(op_json, fmt.tprintf(`{{"op":"%s"`, op)) do return true
 	}
 	return false

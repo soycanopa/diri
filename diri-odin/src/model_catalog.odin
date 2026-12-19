@@ -61,8 +61,7 @@ Model_Bank :: struct {
 @(private = "file") g_model_intern:    [dynamic]string
 @(private = "file") g_model_intern_mu: sync.Mutex
 
-// Selected model for the composer (main thread). The ID is the source of truth; the index in
-// `App_State.assistant_mode` is derived and is -1 when the ID is not in the picker list.
+// Selected model for the composer (main thread): its ID, which may not be in the picker list.
 // The composer's model: main-thread state in the app. Tests run many apps at once, one per test
 // thread, and a choice made by one must not show up in another's.
 when ODIN_TEST {
@@ -82,14 +81,15 @@ when ODIN_TEST {
 
 // ── Bank construction ───────────────────────────────────────────────────────
 
-model_logo_for_provider :: proc(p: Agent_Provider) -> i32 {
+model_logo_for_provider :: proc(p: Agent_Provider) -> Logo_Kind {
 	switch p {
-	case .Claude: return 0
-	case .Codex:  return 1
-	case .Antigravity: return 3
-	case .Acp:    return -1 // each ACP agent has its own logo (acp_catalog.odin)
+	case .Claude: return .Claude
+	case .Codex:  return .Codex
+	case .Antigravity: return Logo_Kind(3) // Antigravity (agy) logo
+	case .Grok:   return .Grok
+	case .Acp:    return .None // each ACP agent has its own logo (acp_catalog.odin)
 	}
-	return 0
+	return .Claude
 }
 
 @(private = "file")
@@ -540,7 +540,6 @@ models_acp_done :: proc "c" (_: rawptr) {
 	context = runtime.default_context()
 	defer free_all(context.temp_allocator)
 	if models_apply_acp(g_model_acp_found[:], g_model_acp_status) {
-		g_app.assistant_mode = model_index_by_id(model_selected_id())
 		diri_os_request_render()
 	}
 	for e in g_model_acp_found {
@@ -647,7 +646,11 @@ model_infer_provider :: proc(id: string) -> Agent_Provider {
 		return .Codex
 	}
 	if strings.has_prefix(low, "gemini") do return .Antigravity
-	if strings.has_prefix(low, ACP_MODEL_PREFIX) do return .Acp // acp_catalog.odin
+	if strings.has_prefix(low, "grok") || strings.has_prefix(low, "composer-") do return .Grok
+	if strings.has_prefix(low, ACP_MODEL_PREFIX) {
+		if grok_is_legacy_model_id(id) do return .Grok
+		return .Acp // acp_catalog.odin
+	}
 	return .Claude
 }
 
@@ -679,6 +682,11 @@ model_intern :: proc(id: string) -> string {
 // label is the raw ID (never another model's name). Empty means DEFAULT_MODEL_ID.
 model_spec_by_id :: proc(id_in: string) -> Model_Spec {
 	id := len(id_in) > 0 ? id_in : DEFAULT_MODEL_ID
+	// Existing Cursor / Grok Build ACP threads ("acp:cursor", "acp:cursor/<m>", "acp:grok-build/<m>")
+	// route seamlessly through the native Grok Build provider.
+	if grok_is_legacy_model_id(id) {
+		id = grok_normalize_legacy_model_id(id)
+	}
 	if p, is_def := model_cli_default_provider(id); is_def do return model_cli_default_spec(p)
 	b := models_bank()
 	for i in 0 ..< b.count {
@@ -718,19 +726,11 @@ model_select_id :: proc(app: ^App_State, id_in: string) {
 	n := min(len(id), len(g_model_sel_buf))
 	copy(g_model_sel_buf[:n], id[:n])
 	g_model_sel_len = n
-	app.assistant_mode = model_index_by_id(model_selected_id())
 }
 
 // The model the composer will send with: the picked entry, or the raw selected ID.
 model_current :: proc(app: ^App_State) -> Model_Spec {
-	cat := model_catalog_slice()
-	sel := model_selected_id()
-	if app.assistant_mode >= 0 && app.assistant_mode < len(cat) && cat[app.assistant_mode].id == sel {
-		s := cat[app.assistant_mode]
-		if s.provider == .Acp do s.efforts = acp_model_efforts(s.id)
-		return model_default_display_spec(s)
-	}
-	return model_default_display_spec(model_spec_by_id(sel))
+	return model_default_display_spec(model_spec_by_id(model_selected_id()))
 }
 
 // ── Background refresh ──────────────────────────────────────────────────────
@@ -793,9 +793,21 @@ models_probe_claude :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status
 }
 
 @(private = "file")
+models_codex_cache_path :: proc(allocator := context.temp_allocator) -> string {
+	home := os.get_env("HOME", allocator)
+	return fmt.aprintf("%s/.codex/models_cache.json", home, allocator = allocator)
+}
+
+models_codex_cache_newer :: proc(fetched_at: i64) -> bool {
+	if fetched_at <= 0 do return false
+	fi, err := os.stat(models_codex_cache_path(context.temp_allocator), context.temp_allocator)
+	if err != nil do return false
+	return time.to_unix_seconds(fi.modification_time) > fetched_at
+}
+
+@(private = "file")
 models_probe_codex :: proc(out: ^[dynamic]Model_Entry) -> Model_Provider_Status {
-	home := os.get_env("HOME", context.temp_allocator)
-	data, err := os.read_entire_file_from_path(fmt.tprintf("%s/.codex/models_cache.json", home), context.temp_allocator)
+	data, err := os.read_entire_file_from_path(models_codex_cache_path(context.temp_allocator), context.temp_allocator)
 	if err != nil do return len(cli_find_bin("codex", wait_shell = true)) > 0 ? .Empty : .Unavailable
 	return models_parse_codex_cache(string(data), out, context.temp_allocator) ? .Ok : .Empty
 }
@@ -866,6 +878,7 @@ models_refresh_work :: proc "c" (_: rawptr) {
 	status[.Claude] = models_probe_claude(&per[.Claude])
 	status[.Codex] = models_probe_codex(&per[.Codex])
 	status[.Antigravity] = models_probe_agy(&per[.Antigravity])
+	status[.Grok] = models_probe_grok(&per[.Grok])
 	status[.Acp] = acp_catalog_probe(&per[.Acp]) // acp_catalog.odin: stats only
 	if m, has := acp_manifest_by_id("opencode"); has {
 		if bin := acp_find_agent_bin(m, acp_search_dirs()); len(bin) > 0 {
@@ -915,7 +928,6 @@ models_refresh_done :: proc "c" (_: rawptr) {
 	if b := g_model_refresh_result; b != nil {
 		g_model_refresh_result = nil
 		sync.atomic_store(&g_model_bank, b)
-		g_app.assistant_mode = model_index_by_id(model_selected_id())
 	}
 	if g_model_refresh_again {
 		g_model_refresh_again = false
@@ -953,7 +965,8 @@ models_refresh_maybe :: proc(force := false) {
 	grok_stale := model_index_by_id("acp:grok-build") >= 0 && (acp_models_needs_refresh("grok-build") || len(acp_models("grok-build")) <= 1)
 	muse_stale := model_index_by_id("acp:muse") >= 0 && acp_models_needs_refresh("muse")
 	minimax_stale := model_index_by_id("acp:minimax") >= 0 && acp_models_needs_refresh("minimax")
-	if !force && !opencode_stale && !pi_stale && !grok_stale && !muse_stale && !minimax_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
+	codex_stale := models_codex_cache_newer(b.fetched_at)
+	if !force && !opencode_stale && !pi_stale && !codex_stale && !grok_stale && !muse_stale && !minimax_stale && !models_bank_has_missing_primary(b) && b.fetched_at > 0 && now >= b.fetched_at && now - b.fetched_at < MODEL_CACHE_TTL_SECS do return
 	g_model_refresh_last_attempt = now
 	g_model_refresh_in_flight = true
 	diri_os_dispatch_async_bg(models_refresh_work, models_refresh_done, nil)
@@ -967,6 +980,7 @@ model_provider_title :: proc(p: Agent_Provider) -> string {
 	case .Claude: return "Claude"
 	case .Codex:  return "Codex"
 	case .Antigravity: return "Antigravity"
+	case .Grok:   return "Grok Build"
 	case .Acp:    return "Other agents"
 	}
 	return ""
@@ -982,6 +996,7 @@ model_provider_note :: proc(p: Agent_Provider, s: Model_Provider_Status) -> stri
 		case .Claude: return "claude not installed"
 		case .Codex:  return "codex not installed"
 		case .Antigravity: return "agy not installed"
+		case .Grok:   return "grok not installed"
 		case .Acp:    return "No other agents installed"
 		}
 	}
@@ -992,7 +1007,7 @@ model_provider_note :: proc(p: Agent_Provider, s: Model_Provider_Status) -> stri
 models_picker_note_count :: proc() -> int {
 	b := models_bank()
 	n := 0
-	for p in Agent_Provider do if b.status[p] != .Ok && p != .Acp do n += 1
+	for p in Agent_Provider do if b.status[p] != .Ok && p != .Acp && !(p == .Grok && b.status[p] == .Unavailable) do n += 1
 	return n
 }
 
@@ -1000,7 +1015,7 @@ draw_model_picker_notes :: proc(dl: ^Draw_List, popup_r: Rect, first_row: int, t
 	b := models_bank()
 	row := first_row
 	for p in Agent_Provider {
-		if b.status[p] == .Ok || p == .Acp do continue // no installed ACP agent: nothing to say
+		if b.status[p] == .Ok || p == .Acp || (p == .Grok && b.status[p] == .Unavailable) do continue // no installed ACP/Grok agent: nothing to say
 		ir := Rect{popup_r.x + 6, popup_r.y + 6 + f32(row) * 32, popup_r.w - 12, 30}
 		logo := model_logo_for_provider(p)
 		draw_agent_logo(dl, logo, ir.x + 15.0, ir.y + 15.0, 13.5, th.text_muted)

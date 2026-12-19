@@ -376,11 +376,11 @@ search_sid_in_diri :: proc(app: ^App_State, sid: string) -> bool {
 	if len(sid) == 0 do return false
 	rs := fmt.tprintf("rs-%s", search_safe_id(sid))
 	for &th in app.client.state.threads {
-		if th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.acp_sid == sid || th.id == rs do return true
+		if th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.grok_sid == sid || th.acp_sid == sid || th.id == rs do return true
 	}
 	for i in 0 ..< app.agent_count {
 		a := &app.agents[i]
-		if a.term_resume_len > 0 && string(a.term_resume_buf[:a.term_resume_len]) == sid do return true
+		if len(row_resume_id(a)) > 0 && row_resume_id(a) == sid do return true
 	}
 	return false
 }
@@ -621,7 +621,7 @@ draw_search_cmd_row :: proc(dl: ^Draw_List, e: Cmd_Entry, ir: Rect, sel: bool, t
 	} else {
 		if e.search_idx < 0 || e.search_idx >= g_search.older_shown do return
 		h = &g_search.results.older[e.search_idx]
-		lid: i32 = search_source_is_claude(h.source) ? 0 : (h.source == SRC_GEMINI_HISTORY ? 3 : (h.source == SRC_OPENCODE ? 4 : 1))
+		lid: Logo_Kind = search_source_is_claude(h.source) ? .Claude : (h.source == SRC_GEMINI_HISTORY ? .Gemini : (h.source == SRC_OPENCODE ? .OpenCode : .Codex))
 		draw_agent_logo(dl, lid, ir.x + 16, ir.y + 16, 12.5, agent_logo_tint(lid, th))
 	}
 	age_buf: [16]u8
@@ -705,7 +705,7 @@ search_find_pending_agent :: proc(app: ^App_State) -> int {
 	if ai := search_agent_index_by_id(app, tid); ai >= 0 do return ai
 	if len(sid) > 0 {
 		for &th in app.client.state.threads {
-			if th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.acp_sid == sid {
+			if th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.grok_sid == sid || th.acp_sid == sid {
 				return search_agent_index_by_id(app, th.id)
 			}
 		}
@@ -857,9 +857,9 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 	for &th in d.state.threads {
 		if th.closed_bg do continue
 		if th.id == tid do return th.id
-		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.acp_sid == sid) do return th.id
+		if len(sid) > 0 && (th.claude_sid == sid || th.codex_sid == sid || th.gemini_sid == sid || th.grok_sid == sid || th.acp_sid == sid) do return th.id
 	}
-	prov: Agent_Provider = provider == "codex" ? .Codex : ((provider == "gemini" || provider == "antigravity") ? .Antigravity : (provider == "opencode" ? .Acp : .Claude))
+	prov: Agent_Provider = provider == "codex" ? .Codex : ((provider == "gemini" || provider == "antigravity") ? .Antigravity : ((provider == "grok" || provider == "grok-build" || provider == "cursor") ? .Grok : (provider == "opencode" ? .Acp : .Claude)))
 
 	// Project: merge by path like import_onboarding, so existing threads keep their group.
 	gidx := -1
@@ -899,10 +899,10 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 	}
 
 	title := strings.trim_space(title_in)
-	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Antigravity ? "Antigravity session" : (provider == "opencode" ? "OpenCode session" : "Codex session"))
+	if len(title) == 0 do title = prov == .Claude ? "Claude session" : (prov == .Antigravity ? "Antigravity session" : (prov == .Grok ? "Grok Build session" : (provider == "opencode" ? "OpenCode session" : "Codex session")))
 	th := Store_Thread{
 		id         = strings.clone(tid),
-		kind       = strings.clone("chat"),
+		kind       = .Chat,
 		group_idx  = gidx,
 		title      = strings.clone(title),
 		cwd        = strings.clone(cwd),
@@ -910,11 +910,13 @@ daemon_resume_session_create :: proc(d: ^Daemon, tid_in, provider, sid_in, title
 		updated_at = diri_now_unix(),
 	}
 	if len(sid) > 0 {
-		th.last_provider = strings.clone(provider_name(prov))
+		th.last_provider = prov
 		if prov == .Claude {
 			th.claude_sid = strings.clone(sid)
 		} else if prov == .Antigravity {
 			th.gemini_sid = strings.clone(sid)
+		} else if prov == .Grok {
+			th.grok_sid = strings.clone(sid)
 		} else if provider == "opencode" {
 			th.acp_agent = strings.clone("acp:opencode")
 			th.acp_sid = strings.clone(sid)

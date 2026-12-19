@@ -483,7 +483,8 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 				rl := pstr(loc, .Remove)
 				rw := measure_text(rl, 12, .Regular) + 20
 				v.remove_r[i] = Rect{px + pw - rw, y, rw, 24}
-				draw_text_ellipsized(dl, len(d.name) > 0 ? d.name : d.id, px, Rect{px, y + 2, pw - rw - 12, 20}, pw - rw - 12, 13, th.text, .Regular)
+				dev_lbl := privacy_mode_active() ? fmt.tprintf("iPhone %d", i + 1) : (len(d.name) > 0 ? d.name : d.id)
+				draw_text_ellipsized(dl, dev_lbl, px, Rect{px, y + 2, pw - rw - 12, 20}, pw - rw - 12, 13, th.text, .Regular)
 				draw_ff_button(dl, v.remove_r[i], rl, .Ghost, th, .Compact, hot(v.remove_r[i], mx, my, live), false, false)
 				y += 32
 			}
@@ -517,6 +518,15 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 			draw_ff_button(dl, v.ts_r, tl, .Outline, th, .Compact, hot(v.ts_r, mx, my, live), false, false)
 			y += 44
 		}
+	} else if privacy_mode_active() {
+		// Never expose a live pairing QR code or token link while Privacy Mode is on.
+		side: f32 = 160.0
+		qr_r := Rect{px, y, side, side}
+		draw_rect(dl, qr_r, th.surfaces[2], 10, th.border, 1.0)
+		draw_ui_icon(dl, .Eye_Off, qr_r.x + qr_r.w * 0.5, qr_r.y + qr_r.h * 0.5, 22.0, th.text_muted)
+		tx, tw := px + side + 24, pw - side - 24
+		ty := para(dl, privacy_tr_loc(loc, .Phone_Hidden), tx, y + 10, tw, 13.5, th.text_secondary)
+		y = max(y + side, ty) + 24
 	} else {
 		cl := pstr(loc, .Connect)
 		cw := max(108.0, measure_text(cl, 12.5, .Regular) + 32)
@@ -544,7 +554,21 @@ phone_settings_draw :: proc(app: ^App_State, dl: ^Draw_List, pane: Rect, th: ^Th
 		y += 44
 	}
 
-	if !(v.transport == .Tailscale && v.tailnet) && v.state == .On {
+	if v.transport == .Tailscale && v.tailnet {
+		if len(v.devices) == 0 do return
+		draw_text_ellipsized(dl, pstr(loc, .Paired), px, Rect{px, y, pw, 18}, pw, 12, th.text_muted, .Regular)
+		y += 26
+		for d, i in v.devices {
+			if i >= PHONE_SET_ROWS || y + 34 > pane.y + pane.h do break
+			lbl := pstr(loc, .Remove)
+			bw := measure_text(lbl, 12, .Regular) + 20
+			v.remove_r[i] = Rect{px + pw - bw, y, bw, 24}
+			dev_lbl := privacy_mode_active() ? fmt.tprintf("iPhone %d", i + 1) : (len(d.name) > 0 ? d.name : d.id)
+			draw_text_ellipsized(dl, dev_lbl, px, Rect{px, y + 2, pw - bw - 12, 20}, pw - bw - 12, 13, th.text, .Regular)
+			draw_ff_button(dl, v.remove_r[i], lbl, .Ghost, th, .Compact, hot(v.remove_r[i], mx, my, live), false, false)
+			y += 32
+		}
+	} else if v.state == .On {
 		reset_lbl := pstr(loc, v.confirm ? .Reset_Sure : .Reset)
 		v.reset_r = Rect{px, y, min(pw, measure_text(reset_lbl, 12.5, .Regular) + 28), 30}
 		draw_ff_button(dl, v.reset_r, reset_lbl, .Outline, th, .Compact, hot(v.reset_r, mx, my, live), false, false)

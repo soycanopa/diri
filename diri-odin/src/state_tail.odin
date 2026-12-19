@@ -199,11 +199,17 @@ client_state_replace :: proc(c: ^Daemon_Client, root: json.Object) {
 	old := c.state.threads
 	c.state.threads = nil
 	_ = store_state_parse_whole(root, &c.state)
+	old_idx: map[string]int
+	if len(old) > 0 {
+		old_idx = make(map[string]int, len(old) * 2, context.temp_allocator)
+		for &o, i in old {
+			if !(o.id in old_idx) do old_idx[o.id] = i
+		}
+	}
 	for &th in c.state.threads {
 		oi := -1
-		for &o, i in old do if o.id == th.id {
-			oi = i
-			break
+		if len(old) > 0 {
+			if idx, ok := old_idx[th.id]; ok do oi = idx
 		}
 		state_tail_merge(&th, oi >= 0 ? &old[oi] : nil)
 		if oi >= 0 && !th.running && len(old[oi].suggestion) > 0 {
@@ -293,7 +299,7 @@ client_history_apply :: proc(c: ^Daemon_Client, obj: json.Object) -> bool {
 
 // Asks for the next page, one at a time, chats on screen first.
 client_history_request :: proc(c: ^Daemon_Client) {
-	if c.history_busy || c.history_stuck || !c.connected do return
+	if c.history_busy || c.history_stuck || !daemon_client_connected(c) do return
 	next: ^Store_Thread
 	for &th in c.state.threads {
 		if th.load_from <= 0 do continue

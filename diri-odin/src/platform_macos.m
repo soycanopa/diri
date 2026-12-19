@@ -38,6 +38,7 @@
 #include "wave_bridge.h"
 #include "drop_lens_bridge.h"
 #include "composer_blur_bridge.h"
+#include "glass_bridge.h"
 #include "../build/shader_src.h"
 
 extern int32_t diri_posix_mkdir_0700(const char *path);
@@ -81,6 +82,7 @@ static id<MTLTexture> g_img_tex = nil;
 static id<MTLTexture> g_img_placeholder_tex = nil;
 static id<MTLTexture> g_snap_tex = nil; // browser snapshot drawn while an overlay covers a WKWebView
 extern id<MTLTexture> diri_os_video_texture(void);
+extern bool diri_video_decode_poster(const char *path, float max_w, float max_h, uint8_t **out_rgba, int32_t *out_pw, int32_t *out_ph, float *out_nat_w, float *out_nat_h);
 id<MTLDevice> diri_os_get_metal_device(void) { return g_device; }
 static id<MTLSamplerState> g_img_sampler = nil;
 static id<MTLTexture> g_zoom_tex = nil; // the open attachment at full size (diri_os_zoom_image)
@@ -421,6 +423,7 @@ static FontRef font_get(float size_pt, int32_t style) {
 }
 
 static uint32_t g_atlas_gen = 1;
+static uint32_t g_img_gen = 1;
 static _Atomic uint32_t g_shape_pool_used = 0;
 static _Atomic uint32_t g_shape_pool_gen = 1;
 
@@ -470,7 +473,14 @@ static _Atomic uint32_t g_atlas_runs_pool_u32 = 0;
 static bool            g_atlas_cache_dirty = false;
 static bool            g_atlas_volatile = false;
 static bool            g_img_volatile = false;
+static bool            g_has_color_glyphs_in_img_atlas = false;
 static dispatch_group_t g_pso_save_group = nil;
+static dispatch_once_t  g_pso_save_group_once;
+
+static inline uint32_t glyph_table_slot(uint64_t key) {
+    return (uint32_t)((key * 11400714819323198485ULL) >> (64 - GLYPH_TABLE_BITS)) & (GLYPH_TABLE_CAP - 1);
+}
+static void shape_cache_evict_color_glyphs(void);
 
 static void width_cache_put(uint64_t h, int32_t len, float width);
 static bool width_cache_get(uint64_t h, int32_t len, float *out);
@@ -645,6 +655,7 @@ static void atlas_init_empty(void) {
     g_atlas_y = 1;
     g_atlas_row_h = 0;
     g_atlas_count = 0;
+    g_has_color_glyphs_in_img_atlas = false;
     atomic_store_explicit(&g_atlas_meta_n, 0, memory_order_relaxed);
     g_atlas_cache_dirty = false;
     g_atlas_gen++;
@@ -843,6 +854,38 @@ static void atlas_ensure_nonvolatile(void) {
     }
 }
 
+static void glyph_table_delete_at(uint32_t i) {
+    const uint32_t mask = GLYPH_TABLE_CAP - 1;
+    g_glyphs[i].occupied = false;
+    g_glyphs[i].key = 0;
+    if (g_atlas_count > 0) g_atlas_count--;
+    uint32_t hole = i;
+    uint32_t j = (i + 1) & mask;
+    while (g_glyphs[j].occupied) {
+        uint32_t home = glyph_table_slot(g_glyphs[j].key);
+        if (((hole - home) & mask) < ((j - home) & mask)) {
+            g_glyphs[hole] = g_glyphs[j];
+            g_glyphs[j].occupied = false;
+            g_glyphs[j].key = 0;
+            hole = j;
+        }
+        j = (j + 1) & mask;
+    }
+}
+
+// Color glyphs (emoji) store pixels in g_img_tex and are tagged in g_glyphs[] with u0 < -0.5f.
+// When g_img_tex purges under memory pressure or wraps, evict ONLY those color entries and
+// color-bearing shape-cache runs so the 4 MB R8 text glyph atlas stays completely intact.
+static void atlas_evict_color_glyphs(void) {
+    g_has_color_glyphs_in_img_atlas = false;
+    for (uint32_t i = 0; i < GLYPH_TABLE_CAP; i++) {
+        while (g_glyphs[i].occupied && g_glyphs[i].glyph.u0 < -0.5f) {
+            glyph_table_delete_at(i);
+        }
+    }
+    shape_cache_evict_color_glyphs();
+}
+
 static void img_atlas_ensure_nonvolatile(void) {
     if (!g_img_volatile || !g_img_tex) return;
     g_img_volatile = false;
@@ -854,9 +897,8 @@ static void img_atlas_ensure_nonvolatile(void) {
         for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
             if (g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
         }
-        if (g_atlas_tex) {
-            atlas_ensure_nonvolatile();
-            atlas_reset();
+        if (g_has_color_glyphs_in_img_atlas) {
+            atlas_evict_color_glyphs();
         }
     }
 }
@@ -907,6 +949,7 @@ static void set_backing_scale(float sc) {
 }
 
 float diri_os_pixel_scale(void) { return g_backing_scale; }
+uint32_t diri_os_atlas_gen(void) { return g_atlas_gen; }
 
 // For textures the CPU fills or reads. Macs with an Intel or AMD GPU have no shared ones.
 static MTLStorageMode cpu_texture_mode(void) {
@@ -946,7 +989,7 @@ static void img_atlas_make_room(int32_t pw, int32_t ph) {
     for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
         if (g_img_cache[i].state == 2) memset(&g_img_cache[i], 0, sizeof g_img_cache[i]);
     }
-    if (g_atlas_tex) atlas_reset(); // colour glyphs live in the image atlas too
+    if (g_has_color_glyphs_in_img_atlas) atlas_evict_color_glyphs(); // colour glyphs live in the image atlas too
     diri_os_request_render(); // this frame may already hold the old coordinates
 }
 
@@ -1077,6 +1120,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
                                  mipmapLevel:0
                                    withBytes:rgba_bytes
                                  bytesPerRow:(NSUInteger)(px_w * 4)];
+                    g_img_gen++;
                 }
 
                 // Negative u0 sentinel (`< -0.5f`) flags full-color RGBA emoji in `g_img_tex` without ABI changes!
@@ -1091,6 +1135,7 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
 
                 g_img_atlas_x += px_w + 2;
                 if (px_h > g_img_atlas_row_h) g_img_atlas_row_h = px_h;
+                g_has_color_glyphs_in_img_atlas = true;
             }
         } else {
             if (g_atlas_x + px_w + 1 >= ATLAS_SIZE) {
@@ -1195,11 +1240,21 @@ static DiriGlyph rasterize_glyph(CTFontRef font, CGGlyph glyph, float size_pt, i
         }
     }
 
+    // Re-probe insert slot in case atlas_reset() or atlas_evict_color_glyphs() mutated g_glyphs.
+    slot = glyph_table_slot(key);
+    for (int i = 0; i < 64; i++) {
+        uint32_t idx = (slot + (uint32_t)i) & (GLYPH_TABLE_CAP - 1);
+        if (!g_glyphs[idx].occupied || g_glyphs[idx].key == key) {
+            slot = idx;
+            break;
+        }
+    }
+    bool was_occupied = g_glyphs[slot].occupied;
     g_glyphs[slot].key = key;
     g_glyphs[slot].glyph = out;
     g_glyphs[slot].last_used = g_frame_serial;
     g_glyphs[slot].occupied = true;
-    g_atlas_count++;
+    if (!was_occupied) g_atlas_count++;
     if (!is_color && out.w > 0 && out.h > 0) {
         atlas_meta_record_font(font, glyph, (uint8_t)phase, size_pt, out);
     }
@@ -1262,11 +1317,27 @@ typedef struct {
     float    width;
     int32_t  glyph_count;
     bool     has_glyphs;
+    float    origin_f; // the glyphs' origin_frac
     char     utf8[SHAPE_CACHE_MAX_BYTES];
 } ShapeCacheEntry;
 
 static ShapeCacheEntry g_shape_cache[SHAPE_CACHE_CAP];
 static DiriShapedGlyph g_shape_glyph_pool[SHAPE_GLYPH_POOL_CAP];
+
+static void shape_cache_evict_color_glyphs(void) {
+    uint32_t cur_pool_gen = atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire);
+    for (uint32_t i = 0; i < SHAPE_CACHE_CAP; i++) {
+        ShapeCacheEntry *e = &g_shape_cache[i];
+        if (!e->has_glyphs || e->atlas_gen != g_atlas_gen || e->pool_gen != cur_pool_gen) continue;
+        for (int32_t k = 0; k < e->glyph_count; k++) {
+            if (g_shape_glyph_pool[e->glyph_off + (uint32_t)k].u0 < -0.5f) {
+                e->has_glyphs = false;
+                e->atlas_gen = 0;
+                break;
+            }
+        }
+    }
+}
 
 // Widths alone. Wrapping a chat measures thousands of different words but draws only the visible
 // few hundred, and measuring through the shaped-line cache made each chat push out the last one's:
@@ -1522,23 +1593,32 @@ static uint64_t shape_hash_key(const char *utf8, int32_t len, uint32_t size_q, i
 }
 
 // One shaped glyph at x, y (points from the line's start): rasterized if it is new.
-static inline bool shaped_glyph(CTFontRef font, CGGlyph id, float x, float y, float size_pt, DiriShapedGlyph *out) {
+// Where the draw origin falls inside its device pixel. Glyph phases are taken from the absolute
+// position (origin + x), so a glyph lands on the same pixel however its line is cut into runs: a
+// terminal row recoloured one cell at a time stays still (#1453). Exact, not rounded: quarter-pixel
+// phase edges sit on any power-of-two grid, and rounding there flips a phase.
+static inline float origin_frac(float origin_x) {
+    float o = origin_x * g_backing_scale;
+    return o - floorf(o);
+}
+
+static inline bool shaped_glyph(CTFontRef font, CGGlyph id, float x, float y, float size_pt, float f, DiriShapedGlyph *out) {
     // 4-phase horizontal subpixel positioning (0.00, 0.25, 0.50, 0.75 device px)
     // preserves exact Apple SF Pro kerning with 1:1 Retina crispness!
-    float sc = g_backing_scale, gx_px = x * sc, ix = floorf(gx_px);
+    float sc = g_backing_scale, gx_px = f + x * sc, ix = floorf(gx_px);
     int32_t phase = (int32_t)floorf((gx_px - ix) * 4.0f + 0.5f);
     if (phase >= 4) { phase = 0; ix += 1.0f; }
     DiriGlyph dg = rasterize_glyph(font, id, size_pt, phase);
     if (!(dg.w > 0 && dg.h > 0)) return false;
     *out = (DiriShapedGlyph){
         .u0 = dg.u0, .v0 = dg.v0, .u1 = dg.u1, .v1 = dg.v1,
-        .x = (ix / sc) + dg.bearing_x, .y = -y - dg.bearing_y, .w = dg.w, .h = dg.h,
+        .x = ((ix - f) / sc) + dg.bearing_x, .y = -y - dg.bearing_y, .w = dg.w, .h = dg.h,
     };
     return true;
 }
 
-static void shape_entry_fill(ShapeCacheEntry *e, const char *utf8, int32_t utf8_len, uint64_t sh, uint32_t sz_q, int32_t style, float width, const DiriShapedGlyph *glyphs, int32_t count) {
-    e->hash = sh; e->size_q = sz_q; e->font_style = style; e->utf8_len = utf8_len; e->width = width;
+static void shape_entry_fill(ShapeCacheEntry *e, const char *utf8, int32_t utf8_len, uint64_t sh, uint32_t sz_q, int32_t style, float origin_f, float width, const DiriShapedGlyph *glyphs, int32_t count) {
+    e->hash = sh; e->origin_f = origin_f; e->size_q = sz_q; e->font_style = style; e->utf8_len = utf8_len; e->width = width;
     memcpy(e->utf8, utf8, (size_t)utf8_len);
     e->has_glyphs = count >= 0;
     e->glyph_count = count >= 0 ? count : 0;
@@ -1564,12 +1644,14 @@ int32_t diri_os_shape_text(
     int32_t utf8_len,
     float size_pt,
     int32_t font_style,
+    float origin_x,
     DiriShapedGlyph *out_glyphs,
     int32_t max_glyphs,
     float *out_width
 ) {
     if (out_width) *out_width = 0.0f;
     if (!utf8 || utf8_len <= 0) return 0;
+    float of = out_glyphs && max_glyphs > 0 ? origin_frac(origin_x) : 0.0f;
 
     // Ultra-fast zero-ObjC Mono ASCII path for 120Hz terminal rendering (200x faster than CTLine!)
     if (font_style == 3 || font_style == 10) {
@@ -1590,14 +1672,14 @@ int32_t diri_os_shape_text(
                 float adv = mc->advance;
                 if (out_width) *out_width = adv * (float)utf8_len;
                 if (!out_glyphs || max_glyphs <= 0) return 0;
-                float sc = g_backing_scale;
+                float sc = g_backing_scale, f = of;
                 int32_t count = 0;
                 for (int32_t i = 0; i < utf8_len && count < max_glyphs; i++) {
                     unsigned char b = (unsigned char)utf8[i];
                     if (b == ' ') continue;
                     CGGlyph gid = mc->glyphs[b - 32];
                     if (gid == 0) continue;
-                    float gx_px = ((float)i * adv) * sc;
+                    float gx_px = f + ((float)i * adv) * sc;
                     float ix = floorf(gx_px);
                     float frac = gx_px - ix;
                     int32_t phase = (int32_t)floorf(frac * 4.0f + 0.5f);
@@ -1606,7 +1688,7 @@ int32_t diri_os_shape_text(
                     if (dg.w > 0 && dg.h > 0) {
                         out_glyphs[count++] = (DiriShapedGlyph){
                             .u0 = dg.u0, .v0 = dg.v0, .u1 = dg.u1, .v1 = dg.v1,
-                            .x = (ix / sc) + dg.bearing_x,
+                            .x = ((ix - f) / sc) + dg.bearing_x,
                             .y = -dg.bearing_y,
                             .w = dg.w, .h = dg.h,
                         };
@@ -1637,13 +1719,15 @@ int32_t diri_os_shape_text(
                     if (out_width) *out_width = e->width;
                     return 0;
                 }
-                if (e->has_glyphs && e->atlas_gen == g_atlas_gen &&
+                if (e->has_glyphs && e->atlas_gen == g_atlas_gen && e->origin_f == of &&
                     e->pool_gen == atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire)) {
                     if (out_width) *out_width = e->width;
                     int32_t n = e->glyph_count < max_glyphs ? e->glyph_count : max_glyphs;
                     if (n > 0) memcpy(out_glyphs, &g_shape_glyph_pool[e->glyph_off], sizeof(DiriShapedGlyph) * (size_t)n);
                     return n;
                 }
+                if (e->has_glyphs && e->atlas_gen == g_atlas_gen && e->origin_f != of &&
+                    e->pool_gen == atomic_load_explicit(&g_shape_pool_gen, memory_order_acquire)) continue; // the same text at another pixel phase
                 slot_e = e;
                 break;
             }
@@ -1664,9 +1748,9 @@ int32_t diri_os_shape_text(
             FONT_REF f = font_get(size_pt, font_style);
             uint32_t gen = g_atlas_gen;
             int32_t count = 0;
-            for (int32_t i = 0; i < n; i++) if (shaped_glyph(f.font, rg[i], rx[i], 0, size_pt, &out_glyphs[count])) count++;
+            for (int32_t i = 0; i < n; i++) if (shaped_glyph(f.font, rg[i], rx[i], 0, size_pt, of, &out_glyphs[count])) count++;
             if (out_width) *out_width = w;
-            shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, w, out_glyphs, g_atlas_gen == gen ? count : -1);
+            shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, of, w, out_glyphs, g_atlas_gen == gen ? count : -1);
             return count;
         }
     }
@@ -1697,7 +1781,7 @@ int32_t diri_os_shape_text(
         if (!want_glyphs) run_cache_put(sh, utf8_len, line, base_font);
     }
     if (can_cache && !want_glyphs) {
-        if (!use_word_cache && slot_e) shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, NULL, -1);
+        if (!use_word_cache && slot_e) shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, of, (float)line_w, NULL, -1);
         CFRelease(line);
         CFRelease(cf_str);
         return 0;
@@ -1732,7 +1816,7 @@ int32_t diri_os_shape_text(
                     truncated = true;
                     break;
                 }
-                if (shaped_glyph(run_font, g_ptr[gi], (float)p_ptr[gi].x, (float)p_ptr[gi].y, size_pt, &out_glyphs[count])) count++;
+                if (shaped_glyph(run_font, g_ptr[gi], (float)p_ptr[gi].x, (float)p_ptr[gi].y, size_pt, of, &out_glyphs[count])) count++;
             }
             if (g_count > 128) {
                 free(g_ptr);
@@ -1745,7 +1829,7 @@ int32_t diri_os_shape_text(
 
     if (can_cache && slot_e) {
         bool keep = g_atlas_tex != nil && !truncated && count <= SHAPE_CACHE_MAX_GLYPHS && g_atlas_gen == gen_before;
-        shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, (float)line_w, out_glyphs, keep ? count : -1);
+        shape_entry_fill(slot_e, utf8, utf8_len, sh, sz_q, font_style, of, (float)line_w, out_glyphs, keep ? count : -1);
     }
     return count;
 }
@@ -2118,11 +2202,21 @@ bool diri_os_agent_logo(int32_t logo_id, float size_pt, DiriGlyph *out_glyph) {
     g_atlas_x += px + 1;
     if (px > g_atlas_row_h) g_atlas_row_h = px;
 
+    // Re-probe insert slot in case atlas_reset() or atlas_evict_color_glyphs() mutated g_glyphs.
+    slot = glyph_table_slot(key);
+    for (int i = 0; i < 64; i++) {
+        uint32_t idx = (slot + (uint32_t)i) & (GLYPH_TABLE_CAP - 1);
+        if (!g_glyphs[idx].occupied || g_glyphs[idx].key == key) {
+            slot = idx;
+            break;
+        }
+    }
+    bool was_occupied = g_glyphs[slot].occupied;
     g_glyphs[slot].key = key;
     g_glyphs[slot].glyph = out;
     g_glyphs[slot].last_used = g_frame_serial;
     g_glyphs[slot].occupied = true;
-    g_atlas_count++;
+    if (!was_occupied) g_atlas_count++;
     atlas_meta_record_raw(key, out);
     *out_glyph = out;
     return true;
@@ -2204,11 +2298,21 @@ bool diri_os_ui_icon(int32_t icon_id, float size_pt, DiriGlyph *out_glyph) {
     g_atlas_x += px + 1;
     if (px > g_atlas_row_h) g_atlas_row_h = px;
 
+    // Re-probe insert slot in case atlas_reset() or atlas_evict_color_glyphs() mutated g_glyphs.
+    slot = glyph_table_slot(key);
+    for (int i = 0; i < 64; i++) {
+        uint32_t idx = (slot + (uint32_t)i) & (GLYPH_TABLE_CAP - 1);
+        if (!g_glyphs[idx].occupied || g_glyphs[idx].key == key) {
+            slot = idx;
+            break;
+        }
+    }
+    bool was_occupied = g_glyphs[slot].occupied;
     g_glyphs[slot].key = key;
     g_glyphs[slot].glyph = out;
     g_glyphs[slot].last_used = g_frame_serial;
     g_glyphs[slot].occupied = true;
-    g_atlas_count++;
+    if (!was_occupied) g_atlas_count++;
     atlas_meta_record_raw(key, out);
     *out_glyph = out;
     return true;
@@ -2244,6 +2348,7 @@ static int32_t translate_key(unsigned short kc) {
         case 37: return DIRI_KEY_L;
         case 45: return DIRI_KEY_N;
         case 43: return DIRI_KEY_COMMA;
+        case 47: return DIRI_KEY_PERIOD;
         case 11: return DIRI_KEY_B;
         case 44: return DIRI_KEY_SLASH;
         case 42: return DIRI_KEY_BACKSLASH;
@@ -2347,10 +2452,15 @@ uint32_t diri_os_drag_payload(DiriDragPayload *out) {
 
 void diri_os_set_drop_accept(bool accept) { g_drop_accept = accept; }
 
-// Same extensions as attachment_is_image (agent_runner.odin).
+// Same extensions as attachment_is_image / attachment_is_video (agent_runner.odin).
 static bool drag_path_is_image(NSString *path) {
     NSString *ext = path.pathExtension.lowercaseString;
     return [@[@"png", @"jpg", @"jpeg", @"webp", @"gif", @"bmp", @"heic"] containsObject:ext];
+}
+
+static bool drag_path_is_video(NSString *path) {
+    NSString *ext = path.pathExtension.lowercaseString;
+    return [@[@"mp4", @"mov", @"m4v", @"webm", @"mkv"] containsObject:ext];
 }
 
 static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
@@ -2383,6 +2493,11 @@ static DiriDragPayload drag_payload_from_pasteboard(NSPasteboard *pb) {
                 diri_os_image_slot(u.path.UTF8String, NULL, NULL, NULL, NULL, NULL, NULL);
                 warmed++;
             }
+        } else if (drag_path_is_video(u.path)) {
+            if (warmed < 8) {
+                diri_os_image_slot(u.path.UTF8String, NULL, NULL, NULL, NULL, NULL, NULL);
+                warmed++;
+            }
         }
     }
     return pl;
@@ -2397,6 +2512,7 @@ typedef struct {
     float dissolve_n;
     float origin[2];
     float sharp_fade[2];
+    float sharp_fade_top[4];
     float ember[4];
     float dissolve[DIRI_DISSOLVE_MAX][8];
 } DiriUniforms;
@@ -2413,7 +2529,7 @@ void diri_os_dissolve_set(const float *rows, int32_t n, const float *ember) {
 }
 
 static DiriUniforms diri_uniforms(float logical_w, float logical_h, float sc) {
-    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0}, {0, 0}, {0, 0, 0, 0}, {{0}}};
+    DiriUniforms u = {{logical_w, logical_h}, sc, (float)g_dissolve_n, {0, 0}, {0, 0}, {0, 0, 0, 0}, {0, 0, 0, 0}, {{0}}};
     if (g_dissolve_n > 0) {
         memcpy(u.ember, g_dissolve_ember, sizeof(u.ember));
         memcpy(u.dissolve, g_dissolve, sizeof(float) * 8 * (size_t)g_dissolve_n);
@@ -2435,6 +2551,14 @@ static void bind_quad_pipeline(id<MTLRenderCommandEncoder> enc, id<MTLBuffer> qu
     [enc setFragmentSamplerState:(g_zoom_sampler ? g_zoom_sampler : g_img_sampler) atIndex:2];
 }
 
+static inline void draw_quad_span(id<MTLRenderCommandEncoder> enc, int32_t from, int32_t to) {
+    if (to <= from) return;
+    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
+            vertexStart:0 vertexCount:4
+          instanceCount:(NSUInteger)(to - from)
+           baseInstance:(NSUInteger)from];
+}
+
 // The app's quads into `target`, then whatever `over` adds in the same pass.
 static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClearColor clear, id<MTLBuffer> quad_buf, int32_t quad_count, float logical_w, float logical_h, float sc, void (^over)(id<MTLRenderCommandEncoder>)) {
     id<MTLTexture> vtex = diri_os_video_texture();
@@ -2449,11 +2573,25 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     // main swapchain stays single-pass and framebufferOnly = YES.
     int32_t blur_n = 0;
     if (quad_count > 0 && diri_cblur_count() > 0) {
+        uint64_t blur_tex_gen = vtex ? 0ULL : ((((uint64_t)g_atlas_gen << 32) | (uint64_t)g_atlas_count) ^ ((uint64_t)g_img_gen << 17) ^ 1ULL);
         if (diri_cblur_encode_prepasses(cb, g_device, g_pipeline, quad_buf,
                                         g_atlas_tex, g_sampler, img_tex, g_img_sampler,
-                                        snap_tex, vid_tex, zoom_tex, zoom_samp, sc)) {
+                                        snap_tex, vid_tex, zoom_tex, zoom_samp, sc, blur_tex_gen)) {
             blur_n = diri_cblur_count();
         }
+    }
+
+    // Pure single-pass Metal Liquid Glass backdrops (glass_bridge.m):
+    // encodes tiny 0.5x/0.25x-logical private blur backdrops into the SAME async command buffer
+    // before the main pass starts, then draws glass surfaces in exact painter's order below.
+    int32_t glass_n = 0;
+    if (quad_count > 0 && diri_glass_surface_count() > 0) {
+        const DiriQuad *quads_ptr = (const DiriQuad *)[quad_buf contents];
+        glass_n = diri_glass_encode_backdrops(cb, g_device, g_pipeline, quad_buf,
+                                              quads_ptr, quad_count,
+                                              g_atlas_tex, g_sampler, img_tex, g_img_sampler,
+                                              snap_tex, vid_tex, zoom_tex, zoom_samp,
+                                              clear, logical_w, logical_h, g_dark_chrome);
     }
 
     MTLRenderPassDescriptor *rp = [MTLRenderPassDescriptor renderPassDescriptor];
@@ -2465,42 +2603,90 @@ static void encode_quads(id<MTLCommandBuffer> cb, id<MTLTexture> target, MTLClea
     if (quad_count > 0) {
         DiriUniforms uniforms = diri_uniforms(logical_w, logical_h, sc);
         bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
-        if (blur_n <= 0) {
-            [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4 instanceCount:(NSUInteger)quad_count];
+        if (blur_n <= 0 && glass_n <= 0) {
+            draw_quad_span(enc, 0, quad_count);
         } else {
+            // Interleave progressive composer-blur regions [r->q0, r->q1) and Liquid Glass
+            // surfaces (sorted by q_at) in exact painter's order inside the single main pass.
             int32_t cursor = 0;
-            for (int32_t bi = 0; bi < blur_n; bi++) {
-                const DiriComposerBlurRegion *r = diri_cblur_region(bi);
-                if (!r) continue;
-                int32_t q0 = r->q0 < cursor ? cursor : (r->q0 > quad_count ? quad_count : r->q0);
-                int32_t q1 = r->q1 < q0 ? q0 : (r->q1 > quad_count ? quad_count : r->q1);
-                if (q0 > cursor) {
-                    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-                            vertexStart:0 vertexCount:4
-                          instanceCount:(NSUInteger)(q0 - cursor)
-                           baseInstance:(NSUInteger)cursor];
-                }
-                if (q1 > q0) {
-                    DiriUniforms cu = uniforms;
-                    cu.sharp_fade[0] = r->draw[1];
-                    cu.sharp_fade[1] = r->crossfade_h;
-                    [enc setVertexBytes:&cu length:sizeof(cu) atIndex:1];
-                    [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-                            vertexStart:0 vertexCount:4
-                          instanceCount:(NSUInteger)(q1 - q0)
-                           baseInstance:(NSUInteger)q0];
-                }
-                diri_cblur_draw_composite(enc, bi, logical_w, logical_h);
-                cursor = q1;
-                if (cursor < quad_count || bi + 1 < blur_n) {
-                    bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
+            int32_t bi = 0;
+            int32_t gi = 0;
+            while (bi < blur_n || gi < glass_n) {
+                const DiriComposerBlurRegion *br = (bi < blur_n) ? diri_cblur_region(bi) : NULL;
+                const DiriGlassSurface *gs = (gi < glass_n) ? diri_glass_surface_at(gi) : NULL;
+                int32_t next_b = br ? br->q0 : (quad_count + 1);
+                int32_t next_g = gs ? gs->q_at : (quad_count + 1);
+
+                if (br && next_b <= next_g) {
+                    // Group consecutive blur regions sharing the same chat quad range [q0, q1)
+                    // (e.g., top header progressive blur + bottom composer blur on the same pane).
+                    int32_t bi_end = bi + 1;
+                    while (bi_end < blur_n) {
+                        const DiriComposerBlurRegion *nb = diri_cblur_region(bi_end);
+                        if (!nb || nb->q0 != br->q0 || nb->q1 != br->q1) break;
+                        bi_end++;
+                    }
+                    int32_t q0 = br->q0 < cursor ? cursor : (br->q0 > quad_count ? quad_count : br->q0);
+                    int32_t q1 = br->q1 < q0 ? q0 : (br->q1 > quad_count ? quad_count : br->q1);
+                    if (q0 > cursor) {
+                        draw_quad_span(enc, cursor, q0);
+                        cursor = q0;
+                    }
+                    if (q1 > cursor) {
+                        DiriUniforms cu = uniforms;
+                        for (int32_t k = bi; k < bi_end; k++) {
+                            const DiriComposerBlurRegion *kr = diri_cblur_region(k);
+                            if (!kr) continue;
+                            if (kr->top_strength > 0.001f) {
+                                cu.sharp_fade_top[0] = kr->draw[1] + kr->draw[3];
+                                cu.sharp_fade_top[1] = kr->crossfade_h;
+                            } else {
+                                cu.sharp_fade[0] = kr->draw[1];
+                                cu.sharp_fade[1] = kr->crossfade_h;
+                            }
+                        }
+                        [enc setVertexBytes:&cu length:sizeof(cu) atIndex:1];
+                        while (gi < glass_n) {
+                            const DiriGlassSurface *igs = diri_glass_surface_at(gi);
+                            if (!igs || igs->q_at >= q1) break;
+                            int32_t gq = igs->q_at < cursor ? cursor : igs->q_at;
+                            if (gq > cursor) {
+                                draw_quad_span(enc, cursor, gq);
+                                cursor = gq;
+                            }
+                            diri_glass_draw_surface(enc, gi, logical_w, logical_h, g_dark_chrome);
+                            bind_quad_pipeline(enc, quad_buf, &cu, vtex);
+                            gi++;
+                        }
+                        if (q1 > cursor) {
+                            draw_quad_span(enc, cursor, q1);
+                            cursor = q1;
+                        }
+                    }
+                    for (int32_t k = bi; k < bi_end; k++) {
+                        diri_cblur_draw_composite(enc, k, logical_w, logical_h);
+                    }
+                    if (cursor < quad_count || bi_end < blur_n || gi < glass_n) {
+                        bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
+                    }
+                    bi = bi_end;
+                } else if (gs) {
+                    int32_t q_at = gs->q_at < cursor ? cursor : (gs->q_at > quad_count ? quad_count : gs->q_at);
+                    if (q_at > cursor) {
+                        draw_quad_span(enc, cursor, q_at);
+                        cursor = q_at;
+                    }
+                    diri_glass_draw_surface(enc, gi, logical_w, logical_h, g_dark_chrome);
+                    if (cursor < quad_count || bi < blur_n || gi + 1 < glass_n) {
+                        bind_quad_pipeline(enc, quad_buf, &uniforms, vtex);
+                    }
+                    gi++;
+                } else {
+                    break;
                 }
             }
             if (quad_count > cursor) {
-                [enc drawPrimitives:MTLPrimitiveTypeTriangleStrip
-                        vertexStart:0 vertexCount:4
-                      instanceCount:(NSUInteger)(quad_count - cursor)
-                       baseInstance:(NSUInteger)cursor];
+                draw_quad_span(enc, cursor, quad_count);
             }
         }
     }
@@ -2868,6 +3054,13 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (void)onLink:(CADisplayLink *)l {
     if (_drain) { _drain = NO; return; }
     double t = now_ms();
+    // If setFrameSize: (or another direct renderNow:) already rendered on this vsync, skip
+    // emitting a duplicate animation frame in the same refresh interval (prevents 2x frames
+    // and CAMetalLayer nextDrawable timeouts when an animation runs during live resize).
+    double min_gap_ms = (1000.0 / (double)[self displayFps]) * 0.45;
+    if (!_needs_frame && (t - _last_frame_ms) < min_gap_ms) {
+        return;
+    }
     int32_t tick = diri_pacing_on_tick(_needs_frame, _anim_on, g_anim_fps, [self displayFps], t - _last_frame_ms);
     if (tick == DIRI_TICK_PAUSE) {
         l.paused = YES; // 0 Hz when idle
@@ -2932,6 +3125,8 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
         ev.x = (float)newSize.width / g_ui_zoom;
         ev.y = (float)newSize.height / g_ui_zoom;
         [self pushEvent:ev];
+        _needs_frame = NO;
+        _data_frame = NO;
         [self renderNow:now_ms()]; // synchronous: a live resize shows the window at this size as soon as this returns
     }
 }
@@ -2980,6 +3175,7 @@ void diri_os_lens_prepare(void) { diri_lens_prepare(g_device); }
 - (void)mouseDragged:(NSEvent *)e { [self mouseMoved:e]; }
 
 - (void)mouseExited:(NSEvent *)e {
+    if (NSEvent.pressedMouseButtons != 0) return;
     DiriEvent ev = { .kind = DIRI_EV_MOUSE_MOVE, .x = -1000.0f, .y = -1000.0f, .mods = translate_mods(e.modifierFlags), .timestamp_s = e.timestamp };
     [self pushEvent:ev];
     [self requestInputFrame];
@@ -3005,16 +3201,26 @@ static void perform_titlebar_double_click(NSWindow *win) {
     double t0 = now_ms();
     DiriEvent ev = { .kind = DIRI_EV_KEY_DOWN, .key = key, .mods = mods, .phase = phase };
     [self pushEvent:ev];
-    [self renderNow:t0];
+    // Held shortcut auto-repeats (e.g. holding ⌘T for the radial menu) must ride the display link
+    // rather than calling synchronous renderNow: off-vsync, which contends for the 2-slot Metal
+    // drawable queue and triggers _drain frame drops while moving the pointer.
+    if ((phase & DIRI_KEY_PHASE_REPEAT) != 0) {
+        [self requestInputFrame];
+    } else {
+        [self renderNow:t0];
+    }
 }
 
 // DIRI_KEY_PHASE_* for a key down: held when a real key is behind it (its key up follows), repeat
 // when that key is auto-repeating. A menu item clicked with the mouse has neither.
 // The key of the shortcut held now: only its release is sent (DIRI_EV_KEY_UP), so typing costs nothing.
 static int g_shortcut_keycode = -1;
+static uint32_t g_prev_mod_flags = 0;
 
 static int32_t key_phase_of(NSEvent *e) {
     if (!e || e.type != NSEventTypeKeyDown) return 0;
+    uint32_t m = translate_mods(e.modifierFlags);
+    g_prev_mod_flags = m;
     if (e.modifierFlags & (NSEventModifierFlagCommand | NSEventModifierFlagControl)) g_shortcut_keycode = e.keyCode;
     return DIRI_KEY_PHASE_HELD | (e.isARepeat ? DIRI_KEY_PHASE_REPEAT : 0);
 }
@@ -3321,7 +3527,11 @@ static bool ime_should_forward_key(
             }
         }
     }
-    [self renderNow:t0];
+    if (e.isARepeat && has_cmd_or_ctrl) {
+        [self requestInputFrame];
+    } else {
+        [self renderNow:t0];
+    }
 }
 
 // ── NSTextInputClient (Native macOS IME for Chinese Pinyin, Korean, Japanese & dead keys) ──
@@ -3426,6 +3636,7 @@ static bool ime_should_forward_key(
 #ifdef DIRI_WINDOW_BENCH
 static int wb_frame_begin(void);
 static void wb_frame_present(id<CAMetalDrawable> d, int i);
+static void wb_frame_present_now(int i);
 static void wb_frame_cost(int i, double cpu_ms);
 static void wb_start(void);
 #endif
@@ -3506,10 +3717,14 @@ static void wb_start(void);
 
     if (dark != g_dark_chrome) {
         g_dark_chrome = dark;
-        self.window.appearance = [NSAppearance appearanceNamed:(dark ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
-        if (g_vev) {
-            g_vev.material = dark ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
-        }
+        NSWindow *win = self.window;
+        dispatch_async(dispatch_get_main_queue(), ^{
+            bool d = g_dark_chrome;
+            win.appearance = [NSAppearance appearanceNamed:(d ? NSAppearanceNameDarkAqua : NSAppearanceNameAqua)];
+            if (g_vev) {
+                g_vev.material = d ? NSVisualEffectMaterialHUDWindow : NSVisualEffectMaterialSidebar;
+            }
+        });
     }
 
     @autoreleasepool {
@@ -3920,6 +4135,103 @@ bool diri_os_headless_render_png(const char *path, int32_t quad_count, float log
     }
 }
 
+bool diri_metal_build_cached_psos(
+    id<MTLDevice> dev,
+    const char *tag,
+    const unsigned char *metallib_bytes,
+    unsigned int metallib_len,
+    MTLRenderPipelineDescriptor * const *descs,
+    id<MTLRenderPipelineState> __strong *out_psos,
+    int count
+) {
+    if (!dev || !tag || !metallib_bytes || !descs || !out_psos || count <= 0) return false;
+    for (int i = 0; i < count; i++) out_psos[i] = nil;
+
+    // Disk-cached MTLBinaryArchive skips AGX shader ISA compilation on warm launches.
+    char pso_path[PATH_MAX] = {0};
+    bool pso_loaded = false;
+    if ([dev respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
+        char dir[PATH_MAX];
+        if (diri_ensure_cache_dir(dir, sizeof(dir))) {
+            uint64_t h = 14695981039346656037ULL;
+            for (unsigned int i = 0; i < metallib_len; i++) {
+                h ^= metallib_bytes[i];
+                h *= 1099511628211ULL;
+            }
+            uint64_t reg = dev.registryID;
+            h ^= reg; h *= 1099511628211ULL;
+            char osv[48]; diri_os_version_str(osv);
+            for (int i = 0; osv[i]; i++) { h ^= (uint8_t)osv[i]; h *= 1099511628211ULL; }
+            snprintf(pso_path, sizeof(pso_path), "%s/%s-%016llx.metallibcache", dir, tag, (unsigned long long)h);
+            if (access(pso_path, R_OK) == 0) {
+                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
+                bad.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:pso_path]];
+                NSError *aerr = nil;
+                id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:bad error:&aerr];
+                if (arch) {
+                    NSArray<id<MTLBinaryArchive>> *archives = @[ arch ];
+                    for (int i = 0; i < count; i++) descs[i].binaryArchives = archives;
+                    pso_loaded = true;
+                }
+            }
+        }
+    }
+
+    bool all_ok = true;
+    NSError *err = nil;
+    for (int i = 0; i < count; i++) {
+        out_psos[i] = [dev newRenderPipelineStateWithDescriptor:descs[i] error:&err];
+        if (!out_psos[i]) { all_ok = false; break; }
+    }
+    if (!all_ok && pso_loaded) {
+        pso_loaded = false;
+        all_ok = true;
+        for (int i = 0; i < count; i++) {
+            descs[i].binaryArchives = nil;
+            out_psos[i] = [dev newRenderPipelineStateWithDescriptor:descs[i] error:&err];
+            if (!out_psos[i]) { all_ok = false; break; }
+        }
+    }
+
+    if (!pso_loaded && pso_path[0] && all_ok &&
+        [dev respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
+        NSString *dst_str = [NSString stringWithUTF8String:pso_path];
+        NSString *tmp_str = [NSString stringWithFormat:@"%s.tmp.%d", pso_path, (int)getpid()];
+        NSMutableArray<MTLRenderPipelineDescriptor *> *pd_copies = [NSMutableArray arrayWithCapacity:(NSUInteger)count];
+        for (int i = 0; i < count; i++) {
+            MTLRenderPipelineDescriptor *c = [descs[i] copy];
+            c.binaryArchives = nil;
+            [pd_copies addObject:c];
+        }
+        dispatch_once(&g_pso_save_group_once, ^{ g_pso_save_group = dispatch_group_create(); });
+        dispatch_group_async(g_pso_save_group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
+            @autoreleasepool {
+                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
+                NSError *aerr = nil;
+                id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:bad error:&aerr];
+                if (arch) {
+                    bool added = true;
+                    for (MTLRenderPipelineDescriptor *c in pd_copies) {
+                        if (![arch addRenderPipelineFunctionsWithDescriptor:c error:&aerr]) {
+                            added = false;
+                            break;
+                        }
+                    }
+                    if (added) {
+                        NSURL *tmp_url = [NSURL fileURLWithPath:tmp_str];
+                        if ([arch serializeToURL:tmp_url error:&aerr]) {
+                            rename(tmp_str.UTF8String, dst_str.UTF8String);
+                        } else {
+                            unlink(tmp_str.UTF8String);
+                        }
+                    }
+                }
+            }
+        });
+    }
+    return all_ok;
+}
+
 static void setup_metal(void) {
     g_device = MTLCreateSystemDefaultDevice();
     g_queue = [g_device newCommandQueue];
@@ -3951,64 +4263,20 @@ static void setup_metal(void) {
     pd.colorAttachments[0].sourceAlphaBlendFactor = MTLBlendFactorOne;
     pd.colorAttachments[0].destinationAlphaBlendFactor = MTLBlendFactorOneMinusSourceAlpha;
 
-    // Disk-cached MTLBinaryArchive skips AGX shader ISA compilation on warm launches.
-    char pso_path[PATH_MAX] = {0};
-    bool pso_loaded = false;
-    if ([g_device respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
-        char dir[PATH_MAX];
-        if (diri_ensure_cache_dir(dir, sizeof(dir))) {
-            uint64_t h = 14695981039346656037ULL;
-            for (unsigned int i = 0; i < DIRI_SHADER_METALLIB_LEN; i++) {
-                h ^= DIRI_SHADER_METALLIB[i];
-                h *= 1099511628211ULL;
-            }
-            uint64_t reg = g_device.registryID;
-            h ^= reg; h *= 1099511628211ULL;
-            char osv[48]; diri_os_version_str(osv);
-            for (int i = 0; osv[i]; i++) { h ^= (uint8_t)osv[i]; h *= 1099511628211ULL; }
-            snprintf(pso_path, sizeof(pso_path), "%s/pso-%016llx.metallibcache", dir, (unsigned long long)h);
-            if (access(pso_path, R_OK) == 0) {
-                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
-                bad.url = [NSURL fileURLWithPath:[NSString stringWithUTF8String:pso_path]];
-                NSError *aerr = nil;
-                id<MTLBinaryArchive> arch = [g_device newBinaryArchiveWithDescriptor:bad error:&aerr];
-                if (arch) {
-                    pd.binaryArchives = @[ arch ];
-                    pso_loaded = true;
-                }
-            }
-        }
-    }
+    MTLRenderPipelineDescriptor *main_descs[1] = { pd };
+    id<MTLRenderPipelineState> main_psos[1] = { nil };
+    (void)diri_metal_build_cached_psos(g_device, "pso", DIRI_SHADER_METALLIB, DIRI_SHADER_METALLIB_LEN, main_descs, main_psos, 1);
+    g_pipeline = main_psos[0];
 
-    g_pipeline = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
-    if (!g_pipeline && pso_loaded) {
-        pd.binaryArchives = nil;
-        pso_loaded = false;
-        g_pipeline = [g_device newRenderPipelineStateWithDescriptor:pd error:&err];
-    }
-    if (!pso_loaded && pso_path[0] && g_pipeline &&
-        [g_device respondsToSelector:@selector(newBinaryArchiveWithDescriptor:error:)]) {
-        NSString *dst_str = [NSString stringWithUTF8String:pso_path];
-        NSString *tmp_str = [NSString stringWithFormat:@"%s.tmp.%d", pso_path, (int)getpid()];
-        id<MTLDevice> dev = g_device;
-        MTLRenderPipelineDescriptor *pd_copy = [pd copy];
-        if (!g_pso_save_group) g_pso_save_group = dispatch_group_create();
-        dispatch_group_async(g_pso_save_group, dispatch_get_global_queue(QOS_CLASS_UTILITY, 0), ^{
-            @autoreleasepool {
-                MTLBinaryArchiveDescriptor *bad = [[MTLBinaryArchiveDescriptor alloc] init];
-                NSError *aerr = nil;
-                id<MTLBinaryArchive> arch = [dev newBinaryArchiveWithDescriptor:bad error:&aerr];
-                if (arch && [arch addRenderPipelineFunctionsWithDescriptor:pd_copy error:&aerr]) {
-                    NSURL *tmp_url = [NSURL fileURLWithPath:tmp_str];
-                    if ([arch serializeToURL:tmp_url error:&aerr]) {
-                        rename(tmp_str.UTF8String, dst_str.UTF8String);
-                    } else {
-                        unlink(tmp_str.UTF8String);
-                    }
-                }
-            }
-        });
-    }
+    // Prewarm composer-blur & liquid-glass PSOs off the main thread using disk MTLBinaryArchives
+    // so Frame 1 never blocks on synchronous AGX shader compilation.
+    id<MTLDevice> prewarm_dev = g_device;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        @autoreleasepool {
+            diri_cblur_prepare(prewarm_dev);
+            diri_glass_prepare_pipelines(prewarm_dev);
+        }
+    });
     for (int i = 0; i < QUAD_BUF_COUNT; i++) {
         g_quad_bufs[i] = [g_device newBufferWithLength:(sizeof(DiriQuad) * MAX_QUADS)
                                                options:MTLResourceStorageModeShared];
@@ -4147,6 +4415,125 @@ void diri_os_proc_usage(double *out_cpu_ms, uint64_t *out_idle_wakeups, uint64_t
     if (out_interrupt_wakeups) *out_interrupt_wakeups = ri.ri_interrupt_wkups;
 }
 
+// ── macOS Memory Pressure listener & process-tree RSS sampler (memory_pressure.odin) ──
+static _Atomic int32_t g_mem_pressure_level = 0;
+static _Atomic uint32_t g_mem_pressure_seq = 0;
+
+void diri_os_mem_pressure_start(void) {
+    static dispatch_once_t once;
+    static dispatch_source_t mem_src = nil;
+    dispatch_once(&once, ^{
+        dispatch_queue_t q = dispatch_get_global_queue(QOS_CLASS_UTILITY, 0);
+        mem_src = dispatch_source_create(
+            DISPATCH_SOURCE_TYPE_MEMORYPRESSURE,
+            0,
+            DISPATCH_MEMORYPRESSURE_NORMAL | DISPATCH_MEMORYPRESSURE_WARN | DISPATCH_MEMORYPRESSURE_CRITICAL,
+            q);
+        if (!mem_src) return;
+        dispatch_source_set_event_handler(mem_src, ^{
+            unsigned long flags = dispatch_source_get_data(mem_src);
+            int32_t lvl = 0;
+            if (flags & DISPATCH_MEMORYPRESSURE_CRITICAL) lvl = 2;
+            else if (flags & DISPATCH_MEMORYPRESSURE_WARN) lvl = 1;
+            int32_t prev = atomic_exchange_explicit(&g_mem_pressure_level, lvl, memory_order_acq_rel);
+            if (lvl != prev || lvl > 0) {
+                atomic_fetch_add_explicit(&g_mem_pressure_seq, 1, memory_order_release);
+                diri_os_request_render();
+            }
+        });
+        dispatch_resume(mem_src);
+    });
+}
+
+int32_t diri_os_mem_pressure_poll(uint32_t *out_seq) {
+    if (out_seq) *out_seq = atomic_load_explicit(&g_mem_pressure_seq, memory_order_acquire);
+    return atomic_load_explicit(&g_mem_pressure_level, memory_order_acquire);
+}
+
+static uint64_t proc_single_rss_bytes(pid_t pid) {
+    struct rusage_info_v4 ri;
+    if (proc_pid_rusage(pid, RUSAGE_INFO_V4, (rusage_info_t *)&ri) == 0 && ri.ri_phys_footprint > 0) {
+        return (uint64_t)ri.ri_phys_footprint;
+    }
+    struct proc_taskinfo ti;
+    if (proc_pidinfo(pid, PROC_PIDTASKINFO, 0, &ti, (int)sizeof(ti)) == (int)sizeof(ti)) {
+        return (uint64_t)ti.pti_resident_size;
+    }
+    return 0;
+}
+
+typedef struct {
+    pid_t pid;
+    pid_t ppid;
+} DiriProcNode;
+
+// Samples resident/physical memory footprint for each root PID and all its descendants.
+// Runs off the main thread only during warning/critical memory pressure.
+uint64_t diri_os_proc_tree_rss_bytes(const int32_t *root_pids, int32_t count, uint64_t *out_rss_bytes) {
+    if (!root_pids || !out_rss_bytes || count <= 0) return 0;
+    for (int32_t i = 0; i < count; i++) out_rss_bytes[i] = 0;
+
+    int bytes = proc_listpids(PROC_ALL_PIDS, 0, NULL, 0);
+    if (bytes <= 0) return 0;
+    int cap = (bytes / (int)sizeof(pid_t)) + 64;
+    pid_t *pids = (pid_t *)calloc((size_t)cap, sizeof(pid_t));
+    if (!pids) return 0;
+    int got = proc_listpids(PROC_ALL_PIDS, 0, pids, cap * (int)sizeof(pid_t));
+    int npids = got > 0 ? (got / (int)sizeof(pid_t)) : 0;
+
+    uid_t my_uid = getuid();
+    DiriProcNode *nodes = (DiriProcNode *)calloc((size_t)(npids > 0 ? npids : 1), sizeof(DiriProcNode));
+    uint8_t *visited = (uint8_t *)calloc((size_t)(npids > 0 ? npids : 1), sizeof(uint8_t));
+    pid_t *queue = (pid_t *)calloc((size_t)(npids > 0 ? npids + 1 : 2), sizeof(pid_t));
+    if (!nodes || !visited || !queue) {
+        free(pids); free(nodes); free(visited); free(queue);
+        return 0;
+    }
+
+    int nn = 0;
+    for (int i = 0; i < npids; i++) {
+        pid_t p = pids[i];
+        if (p <= 1) continue;
+        struct proc_bsdinfo bi;
+        if (proc_pidinfo(p, PROC_PIDTBSDINFO, 0, &bi, (int)sizeof(bi)) != (int)sizeof(bi)) continue;
+        if (bi.pbi_uid != my_uid) continue;
+        nodes[nn].pid = p;
+        nodes[nn].ppid = (pid_t)bi.pbi_ppid;
+        nn++;
+    }
+
+    uint64_t grand_total = 0;
+    for (int32_t r = 0; r < count; r++) {
+        pid_t root = (pid_t)root_pids[r];
+        if (root <= 1) continue;
+        memset(visited, 0, (size_t)nn);
+        int qh = 0, qt = 0;
+        queue[qt++] = root;
+        for (int i = 0; i < nn; i++) {
+            if (nodes[i].pid == root) { visited[i] = 1; break; }
+        }
+        uint64_t sum = 0;
+        while (qh < qt) {
+            pid_t cur = queue[qh++];
+            sum += proc_single_rss_bytes(cur);
+            for (int i = 0; i < nn; i++) {
+                if (!visited[i] && nodes[i].ppid == cur && qt < npids + 1) {
+                    visited[i] = 1;
+                    queue[qt++] = nodes[i].pid;
+                }
+            }
+        }
+        out_rss_bytes[r] = sum;
+        grand_total += sum;
+    }
+
+    free(pids);
+    free(nodes);
+    free(visited);
+    free(queue);
+    return grand_total;
+}
+
 // ── Working marks animated by Core Animation (ca_marks.odin) ─────────────────
 // Each mark is a container layer of nine dots above the Metal surface; every dot runs a repeating
 // opacity keyframe animation in the window server, phase-locked to a shared clock, so the app
@@ -4259,6 +4646,19 @@ static bool marks_unchanged(MarksSeen *p, const void *items, size_t size, NSView
     return false;
 }
 
+// What a mark or sprite layer was last built from, kept on the layer. Rounded the way it is seen, so
+// a hair of float noise does not rebuild it. Compared whole: zero it first (padding).
+typedef struct { int32_t v[12]; uint32_t atlas; uint64_t screen, curve; const void *keys; } LayerLook;
+@interface DiriMarkLayer : CALayer { @public LayerLook look; bool built; } @end
+@implementation DiriMarkLayer @end
+static int32_t look_fix(float v, float steps) { return (int32_t)lroundf(v * steps); }
+static bool layer_look_is(DiriMarkLayer *l, const LayerLook *now) {
+    if (l->built && memcmp(&l->look, now, sizeof *now) == 0) return true;
+    l->look = *now;
+    l->built = true;
+    return false;
+}
+
 void diri_os_marks_set(const DiriMark *marks, int32_t n) {
     NSView *v = marks_view();
     if (!v || !v.layer) return;
@@ -4275,18 +4675,21 @@ void diri_os_marks_set(const DiriMark *marks, int32_t n) {
         uint64_t k = m->key;
         while (next[@(k)]) k = k * 1099511628211ull + 1; // the same owner drawn twice (drag ghost)
         NSNumber *key = @(k);
-        CALayer *box = g_mark_layers[key];
+        DiriMarkLayer *box = (DiriMarkLayer *)g_mark_layers[key];
         if (box) {
             [g_mark_layers removeObjectForKey:key];
         } else {
-            box = [CALayer layer];
+            box = [DiriMarkLayer layer];
             box.anchorPoint = CGPointMake(0, 0);
             [g_marks_host addSublayer:box];
         }
         next[key] = box;
-        NSString *look = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %.2f %p", m->dot, m->gap, m->r, m->g, m->b, m->a, m->speed, z, (const void *)m->keys];
-        if (![box.name isEqualToString:look]) {
-            box.name = look;
+        LayerLook look;
+        memset(&look, 0, sizeof look);
+        const int32_t mv[] = { look_fix(m->dot, 100), look_fix(m->gap, 100), look_fix(m->r, 1000), look_fix(m->g, 1000), look_fix(m->b, 1000), look_fix(m->a, 1000), look_fix(m->speed, 100), look_fix(z, 100) };
+        memcpy(look.v, mv, sizeof mv);
+        look.keys = m->keys;
+        if (!layer_look_is(box, &look)) {
             mark_build(box, m, z);
             g_marks_builds++;
         }
@@ -4362,18 +4765,23 @@ void diri_os_sprites_set(const DiriSprite *sprites, int32_t n) {
         const DiriSprite *s = &sprites[i];
         uint64_t k = s->key;
         while (next[@(k)]) k = k * 1099511628211ull + 1;
-        CALayer *box = g_sprite_layers[@(k)];
+        DiriMarkLayer *box = (DiriMarkLayer *)g_sprite_layers[@(k)];
         if (box) [g_sprite_layers removeObjectForKey:@(k)];
-        else { box = [CALayer layer]; box.anchorPoint = CGPointMake(0, 0); [g_marks_host addSublayer:box]; }
+        else { box = [DiriMarkLayer layer]; box.anchorPoint = CGPointMake(0, 0); [g_marks_host addSublayer:box]; }
         next[@(k)] = box;
         uint64_t curve = 1469598103934665603ull;
         for (int32_t j = 0; j <= s->steps; j++) {
             uint32_t b[3]; memcpy(&b[0], &s->opacity[j], 4); memcpy(&b[1], &s->dx[j], 4); memcpy(&b[2], &s->dy[j], 4);
             for (int q = 0; q < 3; q++) curve = (curve ^ b[q]) * 1099511628211ull;
         }
-        NSString *look = [NSString stringWithFormat:@"%.2f %.2f %.3f %.3f %.3f %.3f %.2f %d %.5f %.5f %u %.3f %.2f %llu %llx", s->w, s->h, s->r, s->g, s->b, s->a, s->radius, s->glyph, s->u0, s->v0, s->glyph ? g_atlas_gen : 0, s->period, z, screen, curve];
-        if (![box.name isEqualToString:look]) {
-            box.name = look;
+        LayerLook look;
+        memset(&look, 0, sizeof look);
+        const int32_t sv[] = { look_fix(s->w, 100), look_fix(s->h, 100), look_fix(s->r, 1000), look_fix(s->g, 1000), look_fix(s->b, 1000), look_fix(s->a, 1000), look_fix(s->radius, 100), s->glyph, look_fix(s->u0, 100000), look_fix(s->v0, 100000), look_fix(s->period, 1000), look_fix(z, 100) };
+        memcpy(look.v, sv, sizeof sv);
+        look.atlas = s->glyph ? g_atlas_gen : 0;
+        look.screen = screen;
+        look.curve = curve;
+        if (!layer_look_is(box, &look)) {
             for (CALayer *l in [box.sublayers copy]) [l removeFromSuperlayer];
             CALayer *l = [CALayer layer];
             if (s->glyph) {
@@ -4551,6 +4959,7 @@ void diri_os_snapshot_upload(int32_t owner, CGImageRef img) {
         [tex replaceRegion:MTLRegionMake2D(0, 0, w, h) mipmapLevel:0 withBytes:rgba bytesPerRow:w * 4];
         g_snap_tex = tex;
         g_snap_owner = owner;
+        g_img_gen++;
     }
     free(rgba);
 }
@@ -5016,13 +5425,9 @@ static void open_url(const char *url, bool background) {
             u = [NSURL fileURLWithPath:s];
         }
         if (!u) return;
-        if (background && !u.isFileURL) {
-            NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
-            config.activates = NO;
-            [[NSWorkspace sharedWorkspace] openURL:u configuration:config completionHandler:nil];
-        } else {
-            [[NSWorkspace sharedWorkspace] openURL:u];
-        }
+        NSWorkspaceOpenConfiguration *config = [NSWorkspaceOpenConfiguration configuration];
+        config.activates = !(background && !u.isFileURL);
+        [[NSWorkspace sharedWorkspace] openURL:u configuration:config completionHandler:nil];
     }
 }
 
@@ -5500,7 +5905,6 @@ static DecodedImage decode_image(NSData *data) {
 }
 
 // Main thread: puts a decoded image (or an SVG's data) in the atlas and takes its pixels.
-static uint32_t g_img_gen = 0;
 uint32_t diri_os_image_gen(void) { return g_img_gen; } // changes whenever an image finishes loading
 
 static void upload_decoded_image_to_slot(int slot_idx, NSData *svg, DecodedImage im) {
@@ -5743,18 +6147,33 @@ int32_t diri_os_image_slot(
         return 0;
     } else {
         NSString *fpath = [url_str hasPrefix:@"file://"] ? [[NSURL URLWithString:url_str] path] : url_str;
+        bool is_vid = fpath && drag_path_is_video(fpath);
         if (g_headless_images_held) return 0;
         if (g_headless_images_inline) {
             // Headless renders have no main run loop to finish an async load: decode inline.
-            load_image_file_now(slot, fpath);
+            if (is_vid) {
+                DecodedImage im = {0};
+                (void)diri_video_decode_poster(fpath.UTF8String, (float)IMG_ATLAS_MAX_W, (float)IMG_ATLAS_MAX_H,
+                                               &im.rgba, &im.pw, &im.ph, &im.nat_w, &im.nat_h);
+                upload_decoded_image_to_slot(slot, nil, im);
+            } else {
+                load_image_file_now(slot, fpath);
+            }
             return diri_os_image_slot(url, out_w, out_h, out_u0, out_v0, out_u1, out_v1);
         }
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
-            NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
-            bool svg = data_is_svg(data);
-            DecodedImage im = svg ? (DecodedImage){0} : decode_image(data);
+            NSData *svg_data = nil;
+            DecodedImage im = {0};
+            if (is_vid) {
+                (void)diri_video_decode_poster(fpath.UTF8String, (float)IMG_ATLAS_MAX_W, (float)IMG_ATLAS_MAX_H,
+                                               &im.rgba, &im.pw, &im.ph, &im.nat_w, &im.nat_h);
+            } else {
+                NSData *data = fpath ? [NSData dataWithContentsOfFile:fpath] : nil;
+                if (data_is_svg(data)) svg_data = data;
+                else im = decode_image(data);
+            }
             dispatch_async(dispatch_get_main_queue(), ^{
-                upload_decoded_image_to_slot(slot, svg ? data : nil, im);
+                upload_decoded_image_to_slot(slot, svg_data, im);
                 DiriMetalView *v = g_active_view;
                 if (v) [v requestDataFrame]; // several images finish together: one frame
             });
@@ -5890,6 +6309,7 @@ int32_t diri_os_image_show_frame(const char *path, int32_t idx) {
                          mipmapLevel:0
                            withBytes:rgba
                          bytesPerRow:(NSUInteger)pw * 4];
+            g_img_gen++;
             now->shown = idx;
         }
         free(rgba);
@@ -5912,6 +6332,79 @@ int32_t diri_os_image_show_frame(const char *path, int32_t idx) {
         });
     });
     return e->shown;
+}
+
+// Reuses a single atlas region for a live RGBA8 surface (e.g. Phone pane frames) with zero
+// per-frame texture reallocation. Returns 1 on success, -1 on failure.
+int32_t diri_os_image_update_rgba(
+    const char *key,
+    const uint8_t *rgba,
+    int32_t w,
+    int32_t h,
+    float *out_u0,
+    float *out_v0,
+    float *out_u1,
+    float *out_v1
+) {
+    if (!key || !key[0] || !rgba || w < 1 || h < 1 || !g_device) return -1;
+    if (w > (int32_t)IMG_ATLAS_MAX_W || h > (int32_t)IMG_ATLAS_MAX_H) return -1;
+    ensure_img_atlas();
+    if (!g_img_tex) return -1;
+
+    int slot = -1;
+    int free_slot = -1;
+    for (int i = 0; i < MAX_CACHED_IMAGES; i++) {
+        if (g_img_cache[i].state != 0 && strcmp(g_img_cache[i].url, key) == 0) {
+            slot = i;
+            break;
+        }
+        if (g_img_cache[i].state == 0 && free_slot < 0) free_slot = i;
+    }
+    if (slot < 0) slot = free_slot;
+    if (slot < 0) return -1;
+
+    int32_t ax = 0, ay = 0;
+    bool reuse_rect = false;
+    if (g_img_cache[slot].state == 2 && strcmp(g_img_cache[slot].url, key) == 0) {
+        int32_t cur_w = (int32_t)lroundf((g_img_cache[slot].u1 - g_img_cache[slot].u0) * IMG_ATLAS_SIZE);
+        int32_t cur_h = (int32_t)lroundf((g_img_cache[slot].v1 - g_img_cache[slot].v0) * IMG_ATLAS_SIZE);
+        if (cur_w == w && cur_h == h) {
+            ax = (int32_t)lroundf(g_img_cache[slot].u0 * IMG_ATLAS_SIZE);
+            ay = (int32_t)lroundf(g_img_cache[slot].v0 * IMG_ATLAS_SIZE);
+            reuse_rect = (ax >= 0 && ay >= 0 && ax + w <= IMG_ATLAS_SIZE && ay + h <= IMG_ATLAS_SIZE);
+        }
+    }
+
+    if (!reuse_rect) {
+        img_atlas_make_room(w, h);
+        // img_atlas_make_room may reset g_img_cache when full; re-claim slot 0 if wiped.
+        if (g_img_cache[slot].state == 0 && free_slot >= 0) slot = free_slot;
+        strncpy(g_img_cache[slot].url, key, sizeof(g_img_cache[slot].url) - 1);
+        g_img_cache[slot].url[sizeof(g_img_cache[slot].url) - 1] = '\0';
+        ax = g_img_atlas_x;
+        ay = g_img_atlas_y;
+        g_img_atlas_x += w + 2;
+        if (h > g_img_atlas_row_h) g_img_atlas_row_h = h;
+        g_img_cache[slot].u0 = (float)ax / (float)IMG_ATLAS_SIZE;
+        g_img_cache[slot].v0 = (float)ay / (float)IMG_ATLAS_SIZE;
+        g_img_cache[slot].u1 = (float)(ax + w) / (float)IMG_ATLAS_SIZE;
+        g_img_cache[slot].v1 = (float)(ay + h) / (float)IMG_ATLAS_SIZE;
+    }
+
+    [g_img_tex replaceRegion:MTLRegionMake2D((NSUInteger)ax, (NSUInteger)ay, (NSUInteger)w, (NSUInteger)h)
+                 mipmapLevel:0
+                   withBytes:rgba
+                 bytesPerRow:(NSUInteger)w * 4];
+    g_img_gen++;
+    g_img_cache[slot].nat_w = (float)w;
+    g_img_cache[slot].nat_h = (float)h;
+    g_img_cache[slot].state = 2;
+
+    if (out_u0) *out_u0 = g_img_cache[slot].u0;
+    if (out_v0) *out_v0 = g_img_cache[slot].v0;
+    if (out_u1) *out_u1 = g_img_cache[slot].u1;
+    if (out_v1) *out_v1 = g_img_cache[slot].v1;
+    return 1;
 }
 
 static bool get_window_json_path(char *dir_buf, size_t dir_cap, char *file_buf, size_t file_cap) {
@@ -6037,7 +6530,9 @@ static void position_traffic_lights(NSWindow *win) {
     CGFloat target_win_cy = win_h - target_top;
     NSPoint local_pt = [sv convertPoint:NSMakePoint(0, target_win_cy) fromView:nil];
     NSButton *btns[3] = { close_b, mini_b, zoom_b };
-    CGFloat xs[3] = { 16.0, 36.0, 56.0 };
+    // As far in from the sheet's left edge as from its top (traffic_lights_left, window_chrome.odin).
+    CGFloat x0 = target_top - 7.0;
+    CGFloat xs[3] = { x0, x0 + 20.0, x0 + 40.0 };
     for (int i = 0; i < 3; i++) {
         if (!btns[i]) continue;
         NSRect f = btns[i].frame;
@@ -6683,6 +7178,22 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
             }
             return e;
         }];
+        // Modifier release: Ctrl commits the Ctrl+Tab MRU switcher (mru_switcher.odin), and ⌘
+        // release commits/releases a held shortcut like ⌘T (launch_ring.odin) if ⌘ comes up first.
+        [NSEvent addLocalMonitorForEventsMatchingMask:NSEventMaskFlagsChanged handler:^NSEvent *(NSEvent *e) {
+            DiriMetalView *v = g_active_view;
+            uint32_t mods = translate_mods(e.modifierFlags);
+            bool ctrl_released = (g_prev_mod_flags & 2) != 0 && (mods & 2) == 0;
+            bool cmd_released = (g_prev_mod_flags & 8) != 0 && (mods & 8) == 0 && g_shortcut_keycode >= 0;
+            g_prev_mod_flags = mods;
+            if ((ctrl_released || cmd_released) && v && (!e.window || e.window == v.window)) {
+                if (cmd_released) g_shortcut_keycode = -1;
+                DiriEvent ev = { .kind = DIRI_EV_KEY_UP, .key = DIRI_KEY_UNKNOWN, .mods = mods, .phase = DIRI_KEY_PHASE_MOD_RELEASE, .timestamp_s = e.timestamp };
+                [v pushEvent:ev];
+                [v renderNow:now_ms()];
+            }
+            return e;
+        }];
 
         g_dark_chrome = true;
         win.appearance = [NSAppearance appearanceNamed:NSAppearanceNameDarkAqua];
@@ -6741,6 +7252,10 @@ void diri_os_run(const char *title, int32_t width, int32_t height, DiriFrameFn f
 
 static DiriNotifyDelegate *g_notify_delegate = nil;
 static BOOL g_notify_auth_requested = NO;
+
+uint32_t diri_os_window_number(void) {
+    return g_main_window ? (uint32_t)g_main_window.windowNumber : 0;
+}
 
 static BOOL diri_alerts_live(void) {
     return NSApp != nil && g_main_window != nil;
@@ -7224,17 +7739,35 @@ typedef struct {
 } DiriBundleTapSlot;
 
 typedef struct {
+    bool active;
+    char bundle_id[128];
+} DiriMutedDesired;
+
+typedef struct {
     bool              active;
     char              bundle_id[128];
     DiriBundleTapSlot taps[DIRI_MAX_BUNDLE_TAPS];
 } DiriMutedBundle;
 
+// g_diri_mute_mu guards only g_diri_mute_desired (never held across CoreAudio HAL calls).
+// All CoreAudio HAL work, g_diri_muted_bundles taps, and g_diri_mute_listener* live solely on
+// diri_mute_queue() so toggling mute never blocks the main UI thread on coreaudiod IPC.
 static pthread_mutex_t  g_diri_mute_mu = PTHREAD_MUTEX_INITIALIZER;
+static DiriMutedDesired g_diri_mute_desired[DIRI_MAX_MUTED_BUNDLES];
 static DiriMutedBundle  g_diri_muted_bundles[DIRI_MAX_MUTED_BUNDLES];
 static dispatch_queue_t g_diri_mute_io_q = nil;
 static dispatch_queue_t g_diri_mute_watch_q = nil;
 static AudioObjectPropertyListenerBlock g_diri_mute_listener = nil;
 static bool             g_diri_mute_listener_on = false;
+
+static dispatch_queue_t diri_mute_queue(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        dispatch_queue_attr_t attr = dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_USER_INITIATED, 0);
+        g_diri_mute_watch_q = dispatch_queue_create("com.diri.audio_mute_watch", attr);
+    });
+    return g_diri_mute_watch_q;
+}
 
 static void diri_mute_copy_err(char *buf, int32_t cap, const char *msg) {
     if (!buf || cap <= 0) return;
@@ -7467,7 +8000,9 @@ static bool diri_mute_sync_bundle_locked(DiriMutedBundle *b, char *err_buf, int3
     return false;
 }
 
-static void diri_mute_update_listener_locked(void) {
+static void diri_mute_reconcile_on_queue(void);
+
+static void diri_mute_update_listener_on_queue(void) {
     if (@available(macOS 14.2, *)) {
         bool any = false;
         for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
@@ -7478,46 +8013,84 @@ static void diri_mute_update_listener_locked(void) {
             kAudioObjectPropertyScopeGlobal,
             kAudioObjectPropertyElementMain
         };
+        dispatch_queue_t q = diri_mute_queue();
         if (any && !g_diri_mute_listener_on) {
-            if (!g_diri_mute_watch_q) {
-                g_diri_mute_watch_q = dispatch_queue_create("com.diri.audio_mute_watch", DISPATCH_QUEUE_SERIAL);
-            }
             if (!g_diri_mute_listener) {
                 g_diri_mute_listener = ^(UInt32 inNumberAddresses, const AudioObjectPropertyAddress *inAddresses) {
                     (void)inNumberAddresses; (void)inAddresses;
-                    dispatch_async(g_diri_mute_watch_q, ^{
-                        pthread_mutex_lock(&g_diri_mute_mu);
-                        for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
-                            if (g_diri_muted_bundles[i].active) {
-                                diri_mute_sync_bundle_locked(&g_diri_muted_bundles[i], NULL, 0);
-                            }
-                        }
-                        pthread_mutex_unlock(&g_diri_mute_mu);
-                    });
+                    diri_mute_reconcile_on_queue();
                 };
             }
-            if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, g_diri_mute_watch_q, g_diri_mute_listener) == noErr) {
+            if (AudioObjectAddPropertyListenerBlock(kAudioObjectSystemObject, &addr, q, g_diri_mute_listener) == noErr) {
                 g_diri_mute_listener_on = true;
             }
         } else if (!any && g_diri_mute_listener_on && g_diri_mute_listener) {
-            AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &addr, g_diri_mute_watch_q, g_diri_mute_listener);
+            AudioObjectRemovePropertyListenerBlock(kAudioObjectSystemObject, &addr, q, g_diri_mute_listener);
             g_diri_mute_listener_on = false;
         }
     }
 }
 
+static void diri_mute_reconcile_on_queue(void) {
+    DiriMutedDesired desired[DIRI_MAX_MUTED_BUNDLES];
+    pthread_mutex_lock(&g_diri_mute_mu);
+    memcpy(desired, g_diri_mute_desired, sizeof(desired));
+    pthread_mutex_unlock(&g_diri_mute_mu);
+
+    // Tear down taps for any bundle no longer in the desired set.
+    for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
+        DiriMutedBundle *b = &g_diri_muted_bundles[i];
+        if (!b->active) continue;
+        bool wanted = false;
+        for (int j = 0; j < DIRI_MAX_MUTED_BUNDLES; j++) {
+            if (desired[j].active && strcasecmp(desired[j].bundle_id, b->bundle_id) == 0) {
+                wanted = true;
+                break;
+            }
+        }
+        if (!wanted) {
+            for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
+                diri_mute_teardown_tap_locked(&b->taps[k]);
+            }
+            b->active = false;
+            b->bundle_id[0] = '\0';
+        }
+    }
+
+    // Ensure every desired bundle has an active slot and synced CoreAudio process taps.
+    for (int j = 0; j < DIRI_MAX_MUTED_BUNDLES; j++) {
+        if (!desired[j].active) continue;
+        int existing = -1, freeIdx = -1;
+        for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
+            if (g_diri_muted_bundles[i].active) {
+                if (strcasecmp(g_diri_muted_bundles[i].bundle_id, desired[j].bundle_id) == 0) existing = i;
+            } else if (freeIdx < 0) {
+                freeIdx = i;
+            }
+        }
+        int idx = (existing >= 0) ? existing : freeIdx;
+        if (idx < 0) continue;
+        DiriMutedBundle *b = &g_diri_muted_bundles[idx];
+        if (!b->active) {
+            memset(b, 0, sizeof(*b));
+            b->active = true;
+            strlcpy(b->bundle_id, desired[j].bundle_id, sizeof(b->bundle_id));
+        }
+        (void)diri_mute_sync_bundle_locked(b, NULL, 0);
+    }
+
+    diri_mute_update_listener_on_queue();
+}
+
 static void diri_mute_cleanup_all(void) {
     pthread_mutex_lock(&g_diri_mute_mu);
-    for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
-        if (!g_diri_muted_bundles[i].active) continue;
-        for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
-            diri_mute_teardown_tap_locked(&g_diri_muted_bundles[i].taps[k]);
-        }
-        g_diri_muted_bundles[i].active = false;
-        g_diri_muted_bundles[i].bundle_id[0] = '\0';
-    }
-    diri_mute_update_listener_locked();
+    memset(g_diri_mute_desired, 0, sizeof(g_diri_mute_desired));
     pthread_mutex_unlock(&g_diri_mute_mu);
+    if (g_diri_mute_watch_q) {
+        dispatch_sync(g_diri_mute_watch_q, ^{
+            diri_mute_reconcile_on_queue();
+        });
+    }
 }
 
 bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err_buf, int32_t err_cap) {
@@ -7525,6 +8098,15 @@ bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err
     if (!bundle_id || !bundle_id[0]) {
         diri_mute_copy_err(err_buf, err_cap, "Missing bundle identifier.");
         return false;
+    }
+
+    if (muted) {
+        if (@available(macOS 14.2, *)) {
+            // Supported; CoreAudio taps attach asynchronously on diri_mute_queue().
+        } else {
+            diri_mute_copy_err(err_buf, err_cap, "Per-app audio muting requires macOS 14.2 or newer.");
+            return false;
+        }
     }
 
     static dispatch_once_t exitOnce;
@@ -7536,8 +8118,8 @@ bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err
     int existing = -1;
     int freeIdx = -1;
     for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
-        if (g_diri_muted_bundles[i].active) {
-            if (strcasecmp(g_diri_muted_bundles[i].bundle_id, bundle_id) == 0) existing = i;
+        if (g_diri_mute_desired[i].active) {
+            if (strcasecmp(g_diri_mute_desired[i].bundle_id, bundle_id) == 0) existing = i;
         } else if (freeIdx < 0) {
             freeIdx = i;
         }
@@ -7545,46 +8127,30 @@ bool diri_os_set_bundle_audio_muted(const char *bundle_id, bool muted, char *err
 
     if (!muted) {
         if (existing >= 0) {
-            for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
-                diri_mute_teardown_tap_locked(&g_diri_muted_bundles[existing].taps[k]);
-            }
-            g_diri_muted_bundles[existing].active = false;
-            g_diri_muted_bundles[existing].bundle_id[0] = '\0';
+            g_diri_mute_desired[existing].active = false;
+            g_diri_mute_desired[existing].bundle_id[0] = '\0';
         }
-        diri_mute_update_listener_locked();
         pthread_mutex_unlock(&g_diri_mute_mu);
+        dispatch_async(diri_mute_queue(), ^{
+            diri_mute_reconcile_on_queue();
+        });
         return true;
     }
 
-    if (@available(macOS 14.2, *)) {
-        int idx = (existing >= 0) ? existing : freeIdx;
-        if (idx < 0) {
-            pthread_mutex_unlock(&g_diri_mute_mu);
-            diri_mute_copy_err(err_buf, err_cap, "Too many muted apps.");
-            return false;
-        }
-        DiriMutedBundle *b = &g_diri_muted_bundles[idx];
-        if (!b->active) {
-            memset(b, 0, sizeof(*b));
-            b->active = true;
-            strlcpy(b->bundle_id, bundle_id, sizeof(b->bundle_id));
-        }
-        bool ok = diri_mute_sync_bundle_locked(b, err_buf, err_cap);
-        if (!ok) {
-            for (int k = 0; k < DIRI_MAX_BUNDLE_TAPS; k++) {
-                diri_mute_teardown_tap_locked(&b->taps[k]);
-            }
-            b->active = false;
-            b->bundle_id[0] = '\0';
-        }
-        diri_mute_update_listener_locked();
+    int idx = (existing >= 0) ? existing : freeIdx;
+    if (idx < 0) {
         pthread_mutex_unlock(&g_diri_mute_mu);
-        return ok;
-    } else {
-        pthread_mutex_unlock(&g_diri_mute_mu);
-        diri_mute_copy_err(err_buf, err_cap, "Per-app audio muting requires macOS 14.2 or newer.");
+        diri_mute_copy_err(err_buf, err_cap, "Too many muted apps.");
         return false;
     }
+    g_diri_mute_desired[idx].active = true;
+    strlcpy(g_diri_mute_desired[idx].bundle_id, bundle_id, sizeof(g_diri_mute_desired[idx].bundle_id));
+    pthread_mutex_unlock(&g_diri_mute_mu);
+
+    dispatch_async(diri_mute_queue(), ^{
+        diri_mute_reconcile_on_queue();
+    });
+    return true;
 }
 
 bool diri_os_is_bundle_audio_muted(const char *bundle_id) {
@@ -7592,7 +8158,7 @@ bool diri_os_is_bundle_audio_muted(const char *bundle_id) {
     pthread_mutex_lock(&g_diri_mute_mu);
     bool res = false;
     for (int i = 0; i < DIRI_MAX_MUTED_BUNDLES; i++) {
-        if (g_diri_muted_bundles[i].active && strcasecmp(g_diri_muted_bundles[i].bundle_id, bundle_id) == 0) {
+        if (g_diri_mute_desired[i].active && strcasecmp(g_diri_mute_desired[i].bundle_id, bundle_id) == 0) {
             res = true;
             break;
         }

@@ -45,6 +45,7 @@ phone_usage_json :: proc(s: ^Usage_Today_Summary, allocator := context.temp_allo
 		.Antigravity   = "gemini",
 		.Pi       = "pi",
 		.OpenCode = "opencode",
+		.Grok     = "grok",
 	}
 	pn := 0
 	for p in Usage_Provider {

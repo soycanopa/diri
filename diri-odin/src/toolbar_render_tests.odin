@@ -31,7 +31,7 @@ tr_fixture :: proc() {
 	wi.branch_len = len(b)
 	wi.additions, wi.deletions = 42, 8
 	wi.has_pr, wi.pr_number = true, 1162
-	if ai := find_agent_idx_by_id(&g_app, "t-a"); ai >= 0 do g_app.agents[ai].is_thinking = true
+	if ai := find_agent_idx_by_id(&g_app, "t-a"); ai >= 0 do g_app.agents[ai].turn = .Working
 }
 
 @(private = "file")
@@ -45,7 +45,7 @@ tr_frame :: proc(events: []Event = nil) {
 		dl := Draw_List{quads = g_tr.quads, count = g_tr.qc, cap = g_tr.qcap}
 		cy := toolbar_row_center_y()
 		cols := [3]u32{0xFF5F57, 0xFEBC2E, 0x28C840}
-		for i in 0 ..< 3 do draw_rect(&dl, Rect{16 + f32(i) * 20 + 1, cy - 6, 12, 12}, rgba_hex(cols[i]), 6)
+		for i in 0 ..< 3 do draw_rect(&dl, Rect{traffic_lights_left() + f32(i) * 20 + 1, cy - 6, 12, 12}, rgba_hex(cols[i]), 6)
 		g_tr.qc = dl.count
 	}
 }

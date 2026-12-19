@@ -497,7 +497,11 @@ cx_adopt_thread :: proc(d: ^Daemon, job: ^Daemon_Job, res: json.Object) -> bool 
 	id := json_obj_str(t, "id", "")
 	if len(id) == 0 do return false
 	cx_set(&r.thread_id, id)
-	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 do thread_set_provider_sid(&d.state.threads[tidx], .Codex, id)
+	if tidx := store_find_thread(&d.state, job.thread_id); tidx >= 0 {
+		th := &d.state.threads[tidx]
+		thread_set_provider_sid(th, .Codex, id)
+		turn_resume_on_sid(d, th, .Codex, id)
+	}
 	return true
 }
 
@@ -523,11 +527,15 @@ cx_on_response :: proc(d: ^Daemon, job: ^Daemon_Job, id: int, obj: json.Object) 
 			return
 		}
 		_ = cx_send(job, `{"jsonrpc":"2.0","method":"initialized"}`)
-		if len(job.remote_host) == 0 && len(r.cwd) > 0 {
+		if len(job.remote_host) == 0 {
 			sb := strings.builder_make(context.temp_allocator)
-			strings.write_string(&sb, `{"cwds":[`)
-			json_write_str(&sb, r.cwd)
-			strings.write_string(&sb, `]}`)
+			if len(r.cwd) > 0 {
+				strings.write_string(&sb, `{"cwds":[`)
+				json_write_str(&sb, r.cwd)
+				strings.write_string(&sb, `],"forceReload":true}`)
+			} else {
+				strings.write_string(&sb, `{"forceReload":true}`)
+			}
 			r.skills_id = cx_request(job, "skills/list", strings.to_string(sb))
 		}
 		if len(r.load_sid) > 0 {
@@ -868,7 +876,7 @@ cx_find_step_idx :: proc(job: ^Daemon_Job, item_id: string) -> int {
 
 @(private = "file")
 cx_turn_msg :: proc(d: ^Daemon, job: ^Daemon_Job) -> (^Store_Thread, ^Store_Message) {
-	tidx := store_find_thread(&d.state, job.thread_id)
+	tidx := store_find_thread_near(&d.state, job.thread_id, &job.thread_at)
 	if tidx < 0 do return nil, nil
 	th := &d.state.threads[tidx]
 	if job.msg_idx < 0 || job.msg_idx >= len(th.messages) do return th, nil

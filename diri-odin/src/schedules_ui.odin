@@ -31,6 +31,9 @@ Sched_C_Run :: struct {
 	why:                   Sched_Why,
 	missed:                int,
 	seen:                  bool,
+	gate_skipped:          bool,
+	gate_exit:             int,
+	gate_timeout:          bool,
 }
 
 Sched_C :: struct {
@@ -39,6 +42,10 @@ Sched_C :: struct {
 	group_idx:                                                int,
 	rule:                                         Sched_Rule,
 	paused, wake_mac:                             bool,
+	gate_script:                                  string,
+	gate_timeout_s:                               int,
+	last_gate_skipped_at:                         i64,
+	last_gate_exit:                               int,
 	next_due:                                     i64,
 	runs:                                         []Sched_C_Run, // newest first
 	note:                                         string, // shown instead of "Paused"
@@ -62,8 +69,11 @@ Sched_UI :: struct {
 	using view:  Sched_View, // sched_page.odin
 
 	// Composer (opt-in: Return sends normally unless armed via the chip or ⌘K "Schedule a task")
-	det_hash:    u64,
-	det:         Sched_Detect,
+	det_hash:     u64,
+	det_text_gen: u64,
+	det_has_gen:  bool,
+	det_in_chat:  bool,
+	det:          Sched_Detect,
 	det_text:    [4096]u8,
 	det_len:     int,
 	armed:       bool,
@@ -109,6 +119,10 @@ sched_client_apply :: proc(obj: json.Object) -> bool {
 		s.group_idx = json_obj_int(o, "group_idx", -1)
 		s.paused = json_obj_bool(o, "paused", false)
 		s.wake_mac = json_obj_bool(o, "wake_mac", false)
+		s.gate_script = strings.clone(strings.trim_space(json_obj_str(o, "gate_script", "")), al)
+		s.gate_timeout_s = sched_gate_timeout_clamp(json_obj_int(o, "gate_timeout_s", 0))
+		s.last_gate_skipped_at = json_obj_i64(o, "last_gate_skipped_at", 0)
+		s.last_gate_exit = json_obj_int(o, "last_gate_exit", 0)
 		s.next_due = json_obj_i64(o, "next_due", 0)
 		s.note = strings.clone(json_obj_str(o, "note", ""), al)
 		if rv, has := o["rule"]; has {
@@ -121,17 +135,20 @@ sched_client_apply :: proc(obj: json.Object) -> bool {
 				ro, is_ro := rit.(json.Object)
 				if !is_ro do continue
 				runs[k] = Sched_C_Run{
-					rid    = strings.clone(json_obj_str(ro, "rid", ""), al),
-					tid    = strings.clone(json_obj_str(ro, "tid", ""), al),
-					err    = strings.clone(json_obj_str(ro, "err", ""), al),
-					result = strings.clone(json_obj_str(ro, "result", ""), al),
-					due    = json_obj_i64(ro, "due", 0),
-					at     = json_obj_i64(ro, "at", 0),
-					end    = json_obj_i64(ro, "end", 0),
-					state  = sched_run_state_from(json_obj_str(ro, "st", "done")),
-					why    = sched_why_from(json_obj_str(ro, "why", "")),
-					missed = json_obj_int(ro, "missed", 0),
-					seen   = json_obj_bool(ro, "seen", false),
+					rid          = strings.clone(json_obj_str(ro, "rid", ""), al),
+					tid          = strings.clone(json_obj_str(ro, "tid", ""), al),
+					err          = strings.clone(json_obj_str(ro, "err", ""), al),
+					result       = strings.clone(json_obj_str(ro, "result", ""), al),
+					due          = json_obj_i64(ro, "due", 0),
+					at           = json_obj_i64(ro, "at", 0),
+					end          = json_obj_i64(ro, "end", 0),
+					state        = sched_run_state_from(json_obj_str(ro, "st", "done")),
+					why          = sched_why_from(json_obj_str(ro, "why", "")),
+					missed       = json_obj_int(ro, "missed", 0),
+					seen         = json_obj_bool(ro, "seen", false),
+					gate_skipped = json_obj_bool(ro, "gate_skipped", false),
+					gate_exit    = json_obj_int(ro, "gate_exit", 0),
+					gate_timeout = json_obj_bool(ro, "gate_timeout", false),
 				}
 				k += 1
 			}
@@ -229,7 +246,7 @@ sched_composer_ctx :: proc(app: ^App_State) -> u64 {
 sched_composer_sync_armed :: proc(app: ^App_State) {
 	u := &g_sched_ui
 	if !u.armed do return
-	if len(strings.trim_space(sched_composer_text(app))) == 0 || sched_composer_ctx(app) != u.armed_ctx {
+	if len(strings.trim_left_space(sched_composer_text(app))) == 0 || sched_composer_ctx(app) != u.armed_ctx {
 		u.armed = false
 	}
 }
@@ -250,6 +267,20 @@ sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 	sched_composer_sync_armed(app)
 	text := sched_composer_text(app)
 	in_chat := app.active_agent >= 0 && app_active_store_thread(app) != nil
+	if ca := composer_text_analysis_for_field(&app.composer_field, text); ca != nil {
+		if u.det_has_gen && u.det_text_gen == ca.text_gen && u.det_in_chat == in_chat {
+			return u.det.ok ? &u.det : nil
+		}
+		u.det_has_gen = true
+		u.det_text_gen = ca.text_gen
+		u.det_in_chat = in_chat
+		u.det = sched_detect(text, diri_now_unix(), SCHED_LOCAL_ZONE, in_chat)
+		// The task points into the text: keep a copy that survives this frame.
+		u.det_len = set_buf(u.det_text[:], u.det.task)
+		u.det.task = ""
+		return u.det.ok ? &u.det : nil
+	}
+	u.det_has_gen = false
 	h := hash.fnv64a(transmute([]u8)text) ~ (in_chat ? 0x9e3779b97f4a7c15 : 0)
 	if h != u.det_hash {
 		u.det_hash = h
@@ -264,7 +295,7 @@ sched_composer_detect :: proc(app: ^App_State) -> ^Sched_Detect {
 
 // True only when the user explicitly opted in to scheduling this draft and the words parse.
 sched_composer_is_armed :: proc(app: ^App_State) -> bool {
-	if g_sched_ui.page != .None do return false
+	if !g_sched_ui.armed || g_sched_ui.page != .None do return false
 	return sched_composer_detect(app) != nil && g_sched_ui.armed
 }
 
@@ -359,7 +390,7 @@ sched_draw_chip :: proc(dl: ^Draw_List, r: Rect, text, full_text: string, mode: 
 // only the editor's (sched_editor.odin).
 sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 	u := &g_sched_ui
-	if !app.client.connected do return false
+	if !daemon_client_connected(&app.client) do return false
 	if !sched_composer_is_armed(app) do return false
 	det := sched_composer_detect(app)
 	if det == nil || sched_composer_text(app) != prompt_in do return false
@@ -408,7 +439,7 @@ sched_intercept_submit :: proc(app: ^App_State, prompt_in: string) -> bool {
 
 sched_new_id :: proc() -> string {return fmt.tprintf("s%d-c%d", diri_now_unix(), rand.uint32() % 1_000_000)}
 
-sched_create_line :: proc(id, name, prompt: string, rule: Sched_Rule, model, cwd: string, group: int, host := "", remote_cwd := "", origin := "", effort: Effort_Level = .Default, extra_args := "") -> string {
+sched_create_line :: proc(id, name, prompt: string, rule: Sched_Rule, model, cwd: string, group: int, host := "", remote_cwd := "", origin := "", effort: Effort_Level = .Default, extra_args := "", gate_script := "", gate_timeout_s := 0) -> string {
 	sb := strings.builder_make(context.temp_allocator)
 	str :: proc(sb: ^strings.Builder, key, v: string) {
 		fmt.sbprintf(sb, `,"%s":`, key)
@@ -423,6 +454,10 @@ sched_create_line :: proc(id, name, prompt: string, rule: Sched_Rule, model, cwd
 	str(&sb, "model_id", model)
 	if effort != .Default do str(&sb, "effort", effort_wire(effort))
 	if len(strings.trim_space(extra_args)) > 0 do str(&sb, "extra_args", strings.trim_space(extra_args))
+	if gs := strings.trim_space(gate_script); len(gs) > 0 {
+		str(&sb, "gate_script", gs)
+		fmt.sbprintf(&sb, `,"gate_timeout_s":%d`, sched_gate_timeout_clamp(gate_timeout_s))
+	}
 	str(&sb, "cwd", cwd)
 	fmt.sbprintf(&sb, `,"group_idx":%d`, group)
 	if len(host) > 0 {

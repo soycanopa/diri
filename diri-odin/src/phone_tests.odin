@@ -13,7 +13,6 @@ import "core:thread"
 // Parser, admission, files. The whole service against a real daemon is scripts/phone_e2e.py.
 // Nothing here reads 1.0's folder or Tailscale: a scratch folder, and a fake LocalAPI socket.
 
-@(private = "file")
 g_phone_test_mu: sync.Mutex // the folder and socket overrides are global
 
 @(private = "file")
@@ -315,7 +314,7 @@ test_phone_row_actions_in_the_app :: proc(t: ^testing.T) {
 	app.group_count = 1
 	app.groups[0].name_len = copy(app.groups[0].name_buf[:], "harbor")
 	for id, i in ([2]string{"t-1", "t-2"}) {
-		app.agents[i] = Agent_Thread{term_slot = -1, browser_slot = -1, note_slot = -1, sort_ts = diri_now_unix()}
+		app.agents[i] = Agent_Thread{sort_ts = diri_now_unix()}
 		app.agents[i].id_len = copy(app.agents[i].id_buf[:], id)
 		app.agents[i].title_len = copy(app.agents[i].title_buf[:], id)
 	}
@@ -374,7 +373,7 @@ test_phone_notes_in_the_app :: proc(t: ^testing.T) {
 	act(app, "new_note", "note-gone")
 	testing.expect_value(t, app.agent_count, 1)
 	a := &app.agents[0]
-	testing.expect(t, a.kind == .Note && a.group == 0 && a.sort_ts == doc.updated_at)
+	testing.expect(t, row_kind(a) == .Note && a.group == 0 && a.sort_ts == doc.updated_at)
 	testing.expect_value(t, string(a.title_buf[:a.title_len]), "Buy")
 	delete(doc.title)
 	doc.title = strings.clone("Buy milk")
@@ -546,7 +545,7 @@ test_phone_history_list_search_and_open :: proc(t: ^testing.T) {
 	}
 	append(&d.state.groups, Store_Group{name = strings.clone("repo"), path = strings.clone(proj)})
 	live_th := Store_Thread{
-		id = strings.clone("t-arch"), kind = strings.clone("chat"), group_idx = 0,
+		id = strings.clone("t-arch"), kind = .Chat, group_idx = 0,
 		title = strings.clone("Archived chat"), cwd = strings.clone(proj),
 		model_id = strings.clone(DEFAULT_MODEL_ID), updated_at = now - 60, archived = true,
 	}
@@ -555,7 +554,7 @@ test_phone_history_list_search_and_open :: proc(t: ^testing.T) {
 
 	// Record a closed conversation in the journal.
 	closed_th := Store_Thread{
-		id = strings.clone("t-closed"), kind = strings.clone("chat"), group_idx = 0,
+		id = strings.clone("t-closed"), kind = .Chat, group_idx = 0,
 		title = strings.clone("Closed journal chat"), cwd = strings.clone(proj),
 		model_id = strings.clone(DEFAULT_MODEL_ID), updated_at = now - 90,
 	}
@@ -949,4 +948,43 @@ test_phone_tailcat_pairing_link_and_fallback :: proc(t: ^testing.T) {
 	sync.atomic_store(&g_phone.port, PHONE_PORT)
 	link = phone_pairing_link()
 	testing.expect(t, strings.has_prefix(link, "http://100.64.0.9:7380/?token="), link)
+}
+
+// A prompt sent beside other panes ends in a <side-panes> block for the agent: the phone gets the
+// person's own words, and from them can tell a message that is only pictures.
+@(test)
+test_phone_messages_leave_out_side_panes :: proc(t: ^testing.T) {
+	sync.mutex_guard(&g_phone_test_mu)
+	dir := scratch("side-panes")
+	defer scratch_end(dir)
+	g_phone_data_dir = dir
+	defer {
+		g_phone_data_dir = ""
+		phone_files_reset()
+		phone_logs_reset()
+	}
+	side :: "\n\n<side-panes>\nOpen beside this chat (diri_whoami reads more):\n- Chat (right): \"Release notes\", session io-b\n</side-panes>"
+	d: Daemon
+	d.state_path = fmt.tprintf("%s/state.json", dir)
+	defer store_state_destroy(&d.state)
+	th := Store_Thread{id = strings.clone("t-side"), title = strings.clone("Side"), model_id = strings.clone(DEFAULT_MODEL_ID), cwd = strings.clone(dir)}
+	sent := Store_Message{jid = strings.clone("m1"), from_user = true, text = strings.clone("[Image 1]" + side)}
+	append(&sent.attachments, strings.clone("/x/a.png"))
+	append(&th.messages, sent)
+	append(&th.messages, Store_Message{jid = strings.clone("m2"), text = strings.clone("The tag is" + side)}) // a reply is shown as written
+	append(&th.queued, Queued_Message{id = strings.clone("q1"), prompt = strings.clone("And this" + side)})
+	append(&d.state.threads, th)
+
+	page, ok := phone_messages_page_json(&d, "t-side")
+	testing.expect(t, ok)
+	testing.expect(t, strings.contains(page, `"role":"user","text":"[Image 1]"`), page)
+	testing.expect(t, strings.contains(page, `"role":"user","text":"And this"`), page)
+	testing.expect_value(t, strings.count(page, "Open beside this chat"), 1)
+
+	pump := test_pump_start(&d)
+	defer test_pump_stop(pump)
+	res := phone_test_dispatch("GET", "/api/session/t-side/transcript")
+	defer delete(res.body)
+	testing.expect_value(t, res.status, 200)
+	testing.expect(t, strings.contains(string(res.body[:]), `{"role":"user","text":"[Image 1]"`), string(res.body[:]))
 }

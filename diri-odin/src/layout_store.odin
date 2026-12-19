@@ -64,6 +64,7 @@ layout_signature :: proc(app: ^App_State) -> u64 {
 	fnv_mix(&h, u64(app.new_chat_group + 2))
 	fnv_mix(&h, app.sidebar_open ? 1 : 0)
 	fnv_mix(&h, u64(app.home_drafts.rev))
+	fnv_mix(&h, u64(app.checkout.choices_rev))
 	fnv_mix(&h, sbg_tree_saved_sig(app)) // sidebar_tree.odin: collapsed parent rows
 	fnv_mix(&h, canvas_saved_sig()) // canvas.odin: where the canvas was last left
 	for si in 0 ..< MAX_SPLITS {
@@ -131,7 +132,7 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 	}
 	a := &app.agents[ai]
 	id := agent_id(a)
-	switch a.kind {
+	switch row_kind(a) {
 	case .Chat:
 		if len(id) == 0 {
 			strings.write_string(sb, `{"k":"none"}`)
@@ -149,27 +150,33 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 			break
 		}
 		strings.write_string(sb, `{"k":"term"`)
-		write_kv(sb, "agent", fmt.tprint(a.term_agent))
-		write_kv(sb, "cwd", string(a.term_cwd_buf[:a.term_cwd_len]))
-		write_kv(sb, "project", string(a.term_group_path_buf[:a.term_group_path_len]))
+		write_kv(sb, "agent", fmt.tprint(row_term_agent(a)))
+		write_kv(sb, "cwd", row_cwd(a))
+		write_kv(sb, "project", string(a.project_path_buf[:a.project_path_len]))
 		write_kv(sb, "title", string(a.title_buf[:a.title_len]))
-		if a.term_icon != 0 do fmt.sbprintf(sb, `,"icon":%d`, int(a.term_icon))
-		if a.term_resume_len > 0 do write_kv(sb, "resume", string(a.term_resume_buf[:a.term_resume_len]))
-		if a.dterm_id_len > 0 {
-			write_kv(sb, "dt", string(a.dterm_id_buf[:a.dterm_id_len]))
+		if icon := row_terminal(a).icon; icon != 0 do fmt.sbprintf(sb, `,"icon":%d`, int(icon))
+		if len(row_resume_id(a)) > 0 do write_kv(sb, "resume", row_resume_id(a))
+		if len(row_dterm_id(a)) > 0 {
+			write_kv(sb, "dt", row_dterm_id(a))
 		} else {
 			write_kv(sb, "row", id) // not started yet: keeps its id
 		}
-		if a.d1_sid_len > 0 do write_kv(sb, "d1_sid", string(a.d1_sid_buf[:a.d1_sid_len]))
+		if len(row_d1_sid(a)) > 0 do write_kv(sb, "d1_sid", row_d1_sid(a))
 		fmt.sbprintf(sb, `,"ts":%d`, a.sort_ts)
 	case .Browser:
 		url := ""
-		if a.browser_slot >= 0 && a.browser_slot < MAX_BROWSER_SESSIONS && app.browser_used[a.browser_slot] {
-			url = browser_tab_url(&app.browsers[a.browser_slot])
-		}
+		if bt := row_browser(app, a); bt != nil do url = browser_tab_url(bt)
 		strings.write_string(sb, `{"k":"browser"`)
 		write_kv(sb, "url", url)
 		write_kv(sb, "project", group_path(app, a.group))
+	case .Phone:
+		strings.write_string(sb, `{"k":"phone"`)
+		write_kv(sb, "project", group_path(app, a.group))
+		if pp := app_phone_for_agent(app, ai); pp != nil && pp.has_device {
+			write_kv(sb, "surface", phone_device_surface_id(&pp.device))
+			write_kv(sb, "device", phone_device_name(&pp.device))
+			if pp.landscape do strings.write_string(sb, `,"landscape":true`)
+		}
 	case .Diff:
 		strings.write_string(sb, `{"k":"diff"`)
 		write_kv(sb, "cwd", diff_view_cwd())
@@ -180,9 +187,9 @@ layout_write_agent :: proc(app: ^App_State, sb: ^strings.Builder, ai: int) {
 			if g_fv.doc != nil do write_kv(sb, "file", g_fv.doc.rel)
 		}
 	}
-	if a.named && a.kind != .Chat {
+	if a.named && row_kind(a) != .Chat {
 		strings.write_string(sb, `,"named":true`)
-		if a.kind != .Terminal do write_kv(sb, "title", string(a.title_buf[:a.title_len]))
+		if row_kind(a) != .Terminal do write_kv(sb, "title", string(a.title_buf[:a.title_len]))
 	}
 	strings.write_byte(sb, '}')
 }
@@ -244,6 +251,7 @@ layout_serialize :: proc(app: ^App_State, sb: ^strings.Builder) {
 		strings.write_byte(sb, '}')
 	}
 	home_draft_write_json(app, sb) // home_drafts.odin: ,"drafts":[...] when any
+	checkout_write_json(&app.checkout, sb) // checkout.odin: ,"checkouts":[...] when any
 	sbg_tree_write_json(app, sb) // sidebar_tree.odin: ,"collapsed_trees":[...] when any
 	canvas_write_json(app, sb) // canvas.odin: the overview last left and where each tile is
 	strings.write_string(sb, "}\n")
@@ -383,23 +391,20 @@ make_terminal :: proc(app: ^App_State, o: json.Object) -> string {
 	ts := json_obj_i64(o, "ts", 0)
 	a := &app.agents[idx]
 	a^ = Agent_Thread{
-		kind         = .Terminal,
-		term_slot    = -1, // lazy: the PTY spawns when the pane is shown (ensure_terminal_spawned)
-		browser_slot = -1,
-		note_slot    = -1,
-		term_agent   = agent,
-		group        = layout_group_by_path(app, project),
-		sort_ts      = ts > 0 ? ts : diri_now_unix(),
+		data    = Terminal_Data{agent = agent},
+		group   = layout_group_by_path(app, project),
+		sort_ts = ts > 0 ? ts : diri_now_unix(),
 	}
-	a.term_cwd_len = copy(a.term_cwd_buf[:], cwd)
-	a.term_group_path_len = copy(a.term_group_path_buf[:], project)
+	td := row_terminal(a)
+	td.cwd_len = copy(td.cwd_buf[:], cwd)
+	a.project_path_len = copy(a.project_path_buf[:], project)
 	a.title_len = copy(a.title_buf[:], title)
 	a.named = json_obj_bool(o, "named", false)
-	a.term_resume_len = copy(a.term_resume_buf[:], resume)
-	a.term_icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
-	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(a.dterm_id_buf) do a.dterm_id_len = copy(a.dterm_id_buf[:], dt)
-	if d1 := json_obj_str(o, "d1_sid", ""); d1h_sid_ok(d1) do a.d1_sid_len = copy(a.d1_sid_buf[:], d1)
-	if dt := string(a.dterm_id_buf[:a.dterm_id_len]); term_row_is_dterm_id(dt) { // term_family_app.odin
+	td.resume_len = copy(td.resume_buf[:], resume)
+	td.icon = u8(clamp(json_obj_i64(o, "icon", 0), 0, i64(len(Term_Prog_Icon) - 1)))
+	if dt := json_obj_str(o, "dt", ""); len(dt) > 0 && len(dt) <= len(td.dterm_id_buf) do td.dterm_id_len = copy(td.dterm_id_buf[:], dt)
+	if d1 := json_obj_str(o, "d1_sid", ""); d1h_sid_ok(d1) do td.d1_sid_len = copy(td.d1_sid_buf[:], d1)
+	if dt := row_dterm_id(a); term_row_is_dterm_id(dt) { // term_family_app.odin
 		a.id_len = copy(a.id_buf[:], dt)
 	} else if term_row_is_dterm_id(rid) {
 		a.id_len = copy(a.id_buf[:], rid)
@@ -424,7 +429,7 @@ make_diff :: proc(app: ^App_State, o: json.Object) -> string {
 	di := alloc_agent_at_front(app)
 	if di < 0 do return ""
 	a := &app.agents[di]
-	a^ = Agent_Thread{kind = .Diff, term_slot = -1, browser_slot = -1, note_slot = -1, group = gidx, sort_ts = diri_now_unix()}
+	a^ = Agent_Thread{data = Diff_Data{}, group = gidx, sort_ts = diri_now_unix()}
 	ws_set(a.id_buf[:], &a.id_len, DIFF_AGENT_ID)
 	ws_set(a.title_buf[:], &a.title_len, "Changes")
 	if json_obj_str(o, "mode", "") == "files" {
@@ -456,10 +461,19 @@ resolve_pane :: proc(app: ^App_State, v: json.Value) -> (id: string) {
 		if idx := create_browser_session(app, layout_group_by_path(app, json_obj_str(o, "project", "")), url); idx >= 0 {
 			id = strings.clone(agent_id(&app.agents[idx]), context.temp_allocator)
 		}
+	case "phone":
+		if HAS_PHONE_PANE {
+			if idx := create_phone_session(app, layout_group_by_path(app, json_obj_str(o, "project", "")), show = false); idx >= 0 {
+				if pp := app_phone_for_agent(app, idx); pp != nil {
+					pp.landscape = json_obj_bool(o, "landscape", false)
+				}
+				id = strings.clone(agent_id(&app.agents[idx]), context.temp_allocator)
+			}
+		}
 	case "diff":
 		id = make_diff(app, o)
 	}
-	if k := json_obj_str(o, "k", ""); (k == "browser" || k == "diff") && json_obj_bool(o, "named", false) {
+	if k := json_obj_str(o, "k", ""); (k == "browser" || k == "phone" || k == "diff") && json_obj_bool(o, "named", false) {
 		if i := find_agent_idx_by_id(app, id); i >= 0 {
 			a := &app.agents[i]
 			a.title_len = set_buf(a.title_buf[:], json_obj_str(o, "title", ""))
@@ -484,6 +498,7 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 		}
 	}
 
+	checkout_read_json(&app.checkout, root) // checkout.odin: the branch each project starts from
 	home_draft_read_json(app, root) // before the ⌘T restore below enters its draft
 	sbg_tree_read_json(app, root) // sidebar_tree.odin: collapsed parent rows
 	if co, is_obj := root["canvas"].(json.Object); is_obj { // canvas.odin
@@ -575,7 +590,7 @@ layout_restore :: proc(app: ^App_State, root: json.Object) {
 		sp := &app.splits[active_si]
 		app.split_vis.pane_scrolls = {}
 		if split_is_draft(sp, sp.focused) {
-			app.active_agent = -1
+			_ = app_set_active(app, -1)
 			split_focus_draft(app, active_si, sp.focused)
 		} else {
 			select_agent(app, sp.panes[sp.focused])

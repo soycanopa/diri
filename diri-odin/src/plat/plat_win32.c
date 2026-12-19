@@ -364,6 +364,7 @@ static int32_t key_from_vk(WPARAM vk, uint32_t ch) {
     if (vk >= '1' && vk <= '9') return DIRI_KEY_1 + (int32_t)(vk - '1');
     switch (ch) {
     case ',': return DIRI_KEY_COMMA;
+    case '.': return DIRI_KEY_PERIOD;
     case '/': return DIRI_KEY_SLASH;
     case '\\': return DIRI_KEY_BACKSLASH;
     case '[': return DIRI_KEY_LBRACKET;
@@ -486,10 +487,13 @@ static int frame_px(void) { // the resize border, which is outside what one sees
 }
 static void client_size(int32_t *w, int32_t *h) { RECT r = {0}; GetClientRect(g_hwnd, &r); *w = r.right; *h = r.bottom; }
 static double g_slot_since; // win_run: waiting for the swap chain's slot; cleared whenever a frame is drawn
+static bool g_showing;          // win_run's ShowWindow
+static int32_t g_drawn_w, g_drawn_h; // the client size draw_now last drew
 static void draw_now(void) {
     int32_t w, h;
     client_size(&w, &h);
-    if (g_open && !IsIconic(g_hwnd)) { g_slot_since = 0; plat_render(w, h); }
+    if (g_showing && w == g_drawn_w && h == g_drawn_h) return;
+    if (g_open && !IsIconic(g_hwnd)) { g_slot_since = 0; g_drawn_w = w; g_drawn_h = h; plat_render(w, h); }
 }
 static void dark_frame(void) {
     static int last = -1;
@@ -732,7 +736,14 @@ static LRESULT CALLBACK handle(HWND hwnd, UINT m, WPARAM wp, LPARAM lp) {
         return 0;
     }
     case WM_KEYUP: case WM_SYSKEYUP: {
-        if (wp == VK_CONTROL || wp == VK_MENU || wp == VK_SHIFT || !g_shortcut_down[wp & 0xFF]) break;
+        if (wp == VK_CONTROL) {
+            DiriEvent *e = plat_event(DIRI_EV_KEY_UP);
+            e->key = DIRI_KEY_UNKNOWN;
+            e->mods = mods_now() & ~2u;
+            e->phase = DIRI_KEY_PHASE_MOD_RELEASE;
+            break;
+        }
+        if (wp == VK_MENU || wp == VK_SHIFT || !g_shortcut_down[wp & 0xFF]) break;
         g_shortcut_down[wp & 0xFF] = false;
         uint32_t ch = wp >= 'A' && wp <= 'Z' ? (uint32_t)wp + 32 : wp >= '0' && wp <= '9' ? (uint32_t)wp : MapVirtualKeyW((UINT)wp, MAPVK_VK_TO_CHAR) & 0x7FFF;
         DiriEvent *e = plat_event(DIRI_EV_KEY_UP);
@@ -803,16 +814,22 @@ void win_run(const char *title, int32_t w, int32_t h) {
     g_device_scale = (float)GetDpiForWindow(g_hwnd) / 96.0f;
     plat_set_scale(g_device_scale);
     SetWindowPos(g_hwnd, NULL, 0, 0, 0, 0, SWP_FRAMECHANGED | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE); // the strip becomes ours
-    if (!gfx_attach(&g_hwnd)) { fprintf(stderr, "diri: can't draw in the window\n"); exit(1); }
     RegisterDragDrop(g_hwnd, &g_drop_target);
     win_system_dark();
     if (zoomed) g_maximized = true;
-    g_open = true;
     read_refresh(true);
+    // The graphics device is made on its own thread since main (plat_d3d.cpp); the first frame is
+    // laid out meanwhile, then the device is waited for.
+    { int32_t cw, ch; client_size(&cw, &ch); plat_prelayout(cw, ch); }
+    plat_gfx_start();
+    if (!gfx_attach(&g_hwnd)) { fprintf(stderr, "diri: can't draw in the window\n"); exit(1); }
+    g_open = true;
     draw_now(); // drawn before it is shown, so it never opens empty
     dark_frame();
+    g_showing = true; // its WM_SIZE has the size just drawn: not drawn again (that waited a refresh)
     ShowWindow(g_hwnd, zoomed ? SW_SHOWMAXIMIZED : SW_SHOWNORMAL);
     SetForegroundWindow(g_hwnd);
+    g_showing = false;
 
     // Sleeps end on time: a plain timeout is rounded up to the system's 15.6 ms tick, so a 33 ms
     // wait lasted 47 ms and a due frame sat a tick late. Without it (before Windows 10 1803) the
