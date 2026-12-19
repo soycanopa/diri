@@ -78,6 +78,7 @@ final class ShellController: UIViewController, UIGestureRecognizerDelegate {
         view.addSubview(sessions.view)
         sessions.didMove(toParent: self)
         sessions.onOpen = { [weak self] in self?.open($0) }
+        model.notifier.onOpenSession = { [weak self] in self?.open(.session($0)) }
         header.more.opens { [weak self] in
             guard let self, let session = model.selectedSessionID.flatMap(model.session) else { return UIMenu() }
             return menu(session)

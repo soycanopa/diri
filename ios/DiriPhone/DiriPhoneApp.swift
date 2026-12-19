@@ -17,7 +17,12 @@ struct DiriPhoneApp: App {
             }
             .environment(model)
             .tint(Tokens.Ink.primary)
-            .onAppear { AppearanceSetting.apply() }
+            .onAppear {
+                AppearanceSetting.apply()
+                // Delegate only: banners while open. Authorization stays with
+                // the Settings toggle, never asked for at launch.
+                model.notifier.install()
+            }
             .onChange(of: scenePhase) { _, phase in model.setActive(phase != .background) }
             .onOpenURL { url in
                 if DiriClient.Endpoint(enrolmentURL: url.absoluteString) != nil {

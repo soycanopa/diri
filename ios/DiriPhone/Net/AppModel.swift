@@ -43,6 +43,10 @@ final class AppModel {
     /// Notes are kept on this phone and matched with the Mac's.
     let notes: NoteStore
     let icons: ProjectIcons
+    /// Local notifications for session activity (`SessionNotifier`): watches
+    /// every rebuilt list, and `ShellController` repoints its tap callback
+    /// at `open(_:)` so a tapped notice also slides the chat in.
+    let notifier = SessionNotifier()
     /// `-session <id>`, the companion to `-endpoint`: opens straight into one
     /// session so the detail screen can be driven without a human tapping.
     let initialSessionID: String? = {
@@ -157,6 +161,7 @@ final class AppModel {
             }
         }
         pathMonitor.start(queue: DispatchQueue(label: "diri.path"))
+        notifier.onOpenSession = { [weak self] id in self?.selectedSessionID = id }
         restart()
     }
 
@@ -521,7 +526,12 @@ final class AppModel {
     /// thousand sessions long. False means the list has to be fetched: a Diri
     /// 1.0 row lacks what the list adds to it, and so does anything unknown.
     private func take(_ event: DiriClient.ServerEvent, from id: String) -> Bool {
-        if event.name == "turn_finished" { return true }
+        if event.name == "turn_finished" {
+            if let sessionID = SessionNotifier.sessionID(fromTurnFinishedData: event.data) {
+                notifier.noteTurnFinished(sessionID: sessionID, sessions: sessions, selectedSessionID: selectedSessionID)
+            }
+            return true
+        }
         guard let payload = payloads[id], let changed = payload.applying(event) else { return false }
         if refreshing.contains(id) { stale.insert(id) }
         payloads[id] = changed
@@ -580,6 +590,7 @@ final class AppModel {
         projectOrder = merged.projectOrder
         for (gateway, payload) in ordered { notes.follow(gateway.id, payload.sessions) }
         addNotes()
+        notifier.observe(sessions: sessions, selectedSessionID: selectedSessionID)
     }
 
     /// Notes the Mac does not list yet, or cannot be asked about, and words

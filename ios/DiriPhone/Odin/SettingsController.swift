@@ -315,7 +315,7 @@ final class SettingsController: UIViewController {
         // Notifications
         let master = SettingRowView(
             symbol: "bell", title: "Notifications",
-            subtitle: "Session activity on this phone",
+            subtitle: "While Diri is open",
             accessory: .toggle, toggleOn: NotificationSetting.enabled,
             toggleID: "settings-notifications-toggle"
         ) { sw, on in
