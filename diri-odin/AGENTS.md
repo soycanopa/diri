@@ -17,3 +17,22 @@ In practice:
   sections that appear only when they have content, no "(0)" counts.
 - No card inside a card, decorative pills, emoji, gradients or glows.
 - Check rendered screenshots, not just code, before calling UI work done.
+
+## Mapa de módulos
+
+| Tema | Archivos |
+| --- | --- |
+| Cuentas y login | `src/accounts.odin`, `src/accounts_view.odin`, `src/accounts_tests.odin` (y `src/accounts_oauth.odin` mientras exista) |
+| Catálogo de agentes ACP (OpenCode, Muse, MiniMax, Grok…) | `src/acp_catalog.odin`, `src/acp_models.odin`, `src/acp_driver.odin` |
+| Antigravity (`agy acp`) | `src/gemini_acp.odin`, `src/agy_mcp.odin` |
+| MCP interno y orquestación | `src/mcp_diri.odin`, `src/mcp_wait.odin`, `src/group_chat.odin`, `src/agent_mentions.odin` |
+| Worktrees | `src/checkout.odin`, `src/worktree_cleanup*.odin` |
+| Puente con el teléfono (daemon) | `src/phone_api.odin`, `src/phone_model.odin`, `src/phone_spawn.odin`, `src/phone_providers.odin`, `src/phone_settings.odin`, `src/phone_tailcat.odin` |
+| App iPhone | `ios/DiriPhone/Odin/` (Sessions, Settings, ModelPicker, Shell, Sidebar), `ios/DiriPhone/Net/` (AppModel, DiriClient, TailcatBridge) |
+| Selector y valores por defecto de modelos | `src/model_picker.odin`, `src/agent_defaults*.odin`, `src/providers_settings.odin` |
+
+### Reglas de lectura
+
+- Lee solo los archivos de la fase.
+- No abras `*_tests.odin` salvo para añadir o arreglar pruebas de esta fase.
+- No regeneres `website/` salvo que la fase lo pida.
