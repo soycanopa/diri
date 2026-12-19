@@ -2,7 +2,7 @@
 title: Accounts and usage
 description: How agents sign in, keep several accounts, choose which providers show in the model picker, and follow usage limits and spend.
 ---
-Diri has no account of its own. Each agent uses its own sign-in, and you pay its provider as you do today. If an agent already works in your terminal, it works in Diri. Accounts can also keep Diri’s own browser sign-ins, stored in Diri’s folder, without touching your CLI logins.
+Diri has no account of its own. Each agent uses its own sign-in, and you pay its provider as you do today. If an agent already works in your terminal, it works in Diri. Additional accounts are stored in Diri’s folder without touching your CLI’s own logins.
 
 ## Choose which providers show
 
@@ -13,10 +13,10 @@ Open **Settings › Providers** to see the agents available on this Mac, such as
 You can keep several Claude Code, Codex, Antigravity, Grok, OpenCode Go, Muse Code and MiniMax Code accounts, for example one for work and one of your own.
 
 1. Press <kbd>⌘</kbd><kbd>,</kbd> and open **Accounts**.
-2. Press the **+** button for **Claude Code**, **Codex**, **Antigravity**, **Grok**, **OpenCode Go**, **Muse Code** or **MiniMax Code**. Sign-in opens OAuth in your browser (a device code for Grok, OpenCode Go, Muse Code and MiniMax Code) and Diri keeps the login in its own account folder. Your CLI’s own login stays untouched.
+2. Press the **+** button for **Claude Code**, **Codex**, **Antigravity**, **Grok**, **OpenCode Go**, **Muse Code** or **MiniMax Code**. A terminal opens with the agent’s own sign-in, saved in that account’s folder in Diri. Your CLI’s own login stays untouched.
 3. Finish signing in. The account appears in the list with its email address and plan tag when known.
 
-The account you already had stays in the list. If a browser sign-in cannot start, Diri falls back to the agent’s own sign-in in a terminal, into the same account folder. Agents that are not listed here have one account, which you manage in the agent itself.
+The account you already had stays in the list. Agents that are not listed here have one account, which you manage in the agent itself.
 
 ## Switch accounts
 
