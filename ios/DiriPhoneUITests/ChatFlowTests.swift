@@ -418,6 +418,26 @@ final class ChatFlowTests: XCTestCase {
         XCTAssertTrue(app.descendants(matching: .any)["session-row-s_search"].firstMatch.exists)
     }
 
+    func testNestedSessionSitsUnderItsParent() throws {
+        try mac("reset")
+        let app = try launch()
+        XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))
+        let parent = app.descendants(matching: .any)["session-row-s_receipts"].firstMatch
+        let child = app.descendants(matching: .any)["session-row-s_child"].firstMatch
+        XCTAssertTrue(parent.waitForExistence(timeout: 10))
+        XCTAssertTrue(child.waitForExistence(timeout: 10))
+        // `s_child` is newer than `s_receipts`, yet it hangs below it,
+        // indented, with its branch showing.
+        XCTAssertGreaterThan(child.frame.minY, parent.frame.minY, "the child sits below its parent")
+        let parentTitle = app.staticTexts["Customers get two receipts"].firstMatch
+        let childTitle = app.staticTexts["Check the duplicate webhook"].firstMatch
+        XCTAssertTrue(parentTitle.waitForExistence(timeout: 5))
+        XCTAssertTrue(childTitle.waitForExistence(timeout: 5))
+        XCTAssertGreaterThan(childTitle.frame.origin.x, parentTitle.frame.origin.x, "the child is indented under its parent")
+        XCTAssertTrue(app.staticTexts["receipt-retry"].firstMatch.waitForExistence(timeout: 5))
+        keep(app)
+    }
+
     func testSessionsScreenHasBottomControlsAndSettled() throws {
         let app = try launch()
         XCTAssertTrue(app.staticTexts["Sessions"].waitForExistence(timeout: 10))

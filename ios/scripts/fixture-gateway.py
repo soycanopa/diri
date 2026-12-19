@@ -245,6 +245,14 @@ def build_state(settled=0, laptop=False):
         session("s_rss", "p_site", "RSS feed drops images", kind="gemini", age=95, surface="chat",
                 model={"id": "gemini-3.5-pro", "label": "Gemini 3.5 Pro"},
                 preview="Images now use absolute URLs, so readers load them.", changes={"files": 2, "added": 19, "removed": 6}),
+        # A thread `s_receipts` started, newer than its parent: the lists must
+        # still draw it under the parent, indented. `parentID` alone (no
+        # `parent`), so it is a row of its own, not a hidden workbench shell.
+        session("s_child", "p_store", "Check the duplicate webhook", age=3, seen=True,
+                gitBranch="receipt-retry", worktreePath="/Users/sam/code/storefront-retry",
+                surface="chat", model={"id": "claude-opus-5-5", "label": "Opus 5.5"},
+                parentID="s_receipts",
+                preview="The webhook retries with the receipt's key now."),
         session("s_shell", "p_store", "pnpm dev", kind="shell", age=180, surface="terminal", parentID="s_receipts"),
         session("s_logs", "p_tide", "tail -f server.log", kind="shell", age=200, surface="terminal"),
         # Unopened 1.0 sessions the Mac will not open: one that still runs elsewhere, one on a host it has no files for.

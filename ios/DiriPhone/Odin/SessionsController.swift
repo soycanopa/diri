@@ -11,6 +11,8 @@ final class SessionsController: UIViewController, UITableViewDataSource, UITable
     private let follower = Follower()
     private var rows: [SessionRecord] = []
     private var sectionRows: [[SessionRecord]] = []
+    /// Nesting depth per row, parallel to `sectionRows`.
+    private var sectionDepths: [[Int]] = []
     private var sectionProjects: [String?] = []
     private var showingSettled = false
     private var clock: Timer?
@@ -171,13 +173,45 @@ final class SessionsController: UIViewController, UITableViewDataSource, UITable
 
     // MARK: - Contents
 
+    /// Threads another thread started sit under it, two levels at most,
+    /// mirroring `SidebarOutline.nested`: the input order (already newest
+    /// first) is kept between parents and between siblings, a session whose
+    /// parent is not in the list stays on top at depth 0, and a loop of
+    /// parents is still listed. Pure, so the grouping can be tested alone.
+    nonisolated static func nested(_ list: [SessionRecord]) -> [(session: SessionRecord, depth: Int)] {
+        let ids = Set(list.map(\.id))
+        var children: [String: [SessionRecord]] = [:]
+        var tops: [SessionRecord] = []
+        for session in list {
+            if let parent = session.parentID ?? session.parent, parent != session.id, ids.contains(parent) {
+                children[parent, default: []].append(session)
+            } else {
+                tops.append(session)
+            }
+        }
+        var ordered: [(session: SessionRecord, depth: Int)] = []
+        var seen: Set<String> = []
+        func add(_ session: SessionRecord, _ depth: Int) {
+            guard seen.insert(session.id).inserted else { return }
+            ordered.append((session, min(depth, 2)))
+            for child in children[session.id] ?? [] { add(child, depth + 1) }
+        }
+        tops.forEach { add($0, 0) }
+        // A loop of parents has no top; its threads are still listed.
+        list.forEach { add($0, 0) }
+        return ordered
+    }
+
     private func reload() {
         let visible = model.sessions.filter { !$0.isAuxiliaryTerminal }
         if showingSettled {
-            rows = visible.filter { $0.settled == true || $0.isArchived }
+            let settledList = visible.filter { $0.settled == true || $0.isArchived }
                 .sorted { ($0.archivedAt ?? $0.updatedAt, $0.id) > ($1.archivedAt ?? $1.updatedAt, $1.id) }
+            let nestedSettled = Self.nested(settledList)
+            rows = nestedSettled.map(\.session)
             heading.text = "Settled"
             sectionRows = [rows]
+            sectionDepths = [nestedSettled.map(\.depth)]
             sectionProjects = [nil]
         } else {
             let live = visible.filter { $0.settled != true && !$0.isArchived }
@@ -192,12 +226,16 @@ final class SessionsController: UIViewController, UITableViewDataSource, UITable
                 }
                 let order = model.projectOrder.filter { byProject[$0] != nil }
                     + seen.filter { !model.projectOrder.contains($0) }
+                let grouped = order.map { Self.nested(byProject[$0] ?? []) }
                 sectionProjects = order.map { Optional($0) }
-                sectionRows = order.map { byProject[$0] ?? [] }
+                sectionRows = grouped.map { $0.map(\.session) }
+                sectionDepths = grouped.map { $0.map(\.depth) }
                 rows = sectionRows.flatMap { $0 }
             } else {
-                rows = live
-                sectionRows = [live]
+                let nestedLive = Self.nested(live)
+                rows = nestedLive.map(\.session)
+                sectionRows = [rows]
+                sectionDepths = [nestedLive.map(\.depth)]
                 sectionProjects = [nil]
             }
         }
@@ -237,6 +275,12 @@ final class SessionsController: UIViewController, UITableViewDataSource, UITable
         return sectionRows[indexPath.section][indexPath.row]
     }
 
+    private func depth(at indexPath: IndexPath) -> Int {
+        guard sectionDepths.indices.contains(indexPath.section),
+              sectionDepths[indexPath.section].indices.contains(indexPath.row) else { return 0 }
+        return sectionDepths[indexPath.section][indexPath.row]
+    }
+
     func tableView(_ tableView: UITableView, viewForHeaderInSection section: Int) -> UIView? {
         guard sectionProjects.indices.contains(section), let projectID = sectionProjects[section] else { return nil }
         let header = SessionsProjectHeader()
@@ -258,7 +302,8 @@ final class SessionsController: UIViewController, UITableViewDataSource, UITable
         let outline = SidebarOutline.row(session, now: now)
         cell.configure(
             session: session, project: model.project(of: session), look: model.look(of: session.projectID),
-            trailing: outline.trailing, selected: session.id == model.selectedSessionID
+            trailing: outline.trailing, selected: session.id == model.selectedSessionID,
+            depth: depth(at: indexPath)
         )
         cell.accessibilityIdentifier = "session-row-" + session.id
         return cell
@@ -480,12 +525,19 @@ final class SessionListCell: UITableViewCell {
     private let branch = UILabel(Odin.font(Odin.caption), Odin.Ink.muted)
     private let diffPill = UIView()
     private let diffLabel = UILabel()
+    /// The L-shaped connector a nested row hangs from, as in the sidebar.
+    private let elbow = CAShapeLayer()
     private var chosen = false
+    private var depth = 0
 
     override init(style: UITableViewCell.CellStyle, reuseIdentifier: String?) {
         super.init(style: style, reuseIdentifier: reuseIdentifier)
         backgroundColor = .clear
         selectionStyle = .none
+        elbow.fillColor = nil
+        elbow.lineWidth = 1
+        elbow.isHidden = true
+        layer.addSublayer(elbow)
         contentView.addSubview(plate)
         plate.layer.cornerRadius = Odin.pt(12)
         plate.layer.cornerCurve = .continuous
@@ -507,8 +559,16 @@ final class SessionListCell: UITableViewCell {
 
     @available(*, unavailable) required init?(coder: NSCoder) { fatalError() }
 
-    func configure(session: SessionRecord, project projectName: String, look: ProjectLook, trailing: SidebarOutline.Row.Trailing, selected: Bool) {
+    override func prepareForReuse() {
+        super.prepareForReuse()
+        depth = 0
+        elbow.isHidden = true
+        elbow.path = nil
+    }
+
+    func configure(session: SessionRecord, project projectName: String, look: ProjectLook, trailing: SidebarOutline.Row.Trailing, selected: Bool, depth: Int = 0) {
         chosen = selected
+        self.depth = min(max(depth, 0), 2)
         let markInfo = session.mark(20)
         mark.image = markInfo.image
         mark.tintColor = markInfo.tint
@@ -538,7 +598,13 @@ final class SessionListCell: UITableViewCell {
         tile.isHidden = projectName.isEmpty
         project.text = projectName
         project.isHidden = projectName.isEmpty
-        let branchName = session.gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        var branchName = session.gitBranch?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        // A nested worktree session still says where it runs when the Mac
+        // sent no branch: the worktree's own name. Top-level rows keep
+        // showing nothing, exactly as before.
+        if branchName.isEmpty, self.depth > 0, let worktreePath = session.worktreePath, !worktreePath.isEmpty {
+            branchName = (worktreePath as NSString).lastPathComponent
+        }
         branch.text = branchName
         branch.isHidden = branchName.isEmpty
         branchIcon.isHidden = branchName.isEmpty
@@ -569,11 +635,16 @@ final class SessionListCell: UITableViewCell {
     override func layoutSubviews() {
         super.layoutSubviews()
         let side = Odin.pt(18)
+        // Nested rows hang indented from their parent, as in the sidebar
+        // (`depth * 14`); the plate and the trailing edge stay put, and a
+        // top-level row (depth 0) lays out exactly as before.
+        let indent = CGFloat(min(depth, 2)) * Odin.pt(14)
+        let lead = side + indent
         plate.frame = CGRect(x: Odin.pt(10), y: Odin.pt(2), width: bounds.width - Odin.pt(20), height: bounds.height - Odin.pt(4))
         let titleH = ceil(title.font.lineHeight)
         let markSide = Odin.pt(21)
         let titleY = Odin.pt(11)
-        mark.frame = CGRect(x: side, y: titleY + (titleH - markSide) / 2, width: markSide, height: markSide)
+        mark.frame = CGRect(x: lead, y: titleY + (titleH - markSide) / 2, width: markSide, height: markSide)
         let titleX = mark.frame.maxX + Odin.pt(12)
         time.sizeToFit()
         let timeW = min(ceil(time.bounds.width), bounds.width * 0.34)
@@ -611,6 +682,20 @@ final class SessionListCell: UITableViewCell {
         } else {
             branchIcon.isHidden = true
             branch.frame = .zero
+        }
+
+        elbow.isHidden = depth == 0
+        if depth > 0 {
+            // The sidebar's elbow: down from the row above, turning toward
+            // this row's mark, in the border colour.
+            let x = lead - Odin.pt(8), turn = Odin.pt(5), middle = mark.frame.midY
+            let path = UIBezierPath()
+            path.move(to: CGPoint(x: x, y: 0))
+            path.addLine(to: CGPoint(x: x, y: middle - turn))
+            path.addQuadCurve(to: CGPoint(x: x + turn, y: middle), controlPoint: CGPoint(x: x, y: middle))
+            elbow.frame = bounds
+            elbow.path = path.cgPath
+            elbow.strokeColor = Odin.Ink.borderStrong.resolvedColor(with: traitCollection).cgColor
         }
     }
 }
