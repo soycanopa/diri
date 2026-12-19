@@ -2920,13 +2920,6 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 			poll_fds[nfds] = mfd
 			nfds += 1
 		}
-		acc_oauth_slot: i32 = -1
-		if afd := accounts_oauth_daemon_fd(); afd >= 0 && nfds < 128 { // accounts_oauth.odin
-			acc_oauth_slot = nfds
-			poll_fds[nfds] = afd
-			nfds += 1
-		}
-
 		timeout_ms: i32 = (len(d.jobs) > 0 || len(d.title_jobs) > 0 || len(d.events.pending_debounces) > 0) ? 25 : 250
 		if out_pending do timeout_ms = 250 // POLLOUT wakes the loop when a lagging client can take more
 		daemon_out_poll(&d, poll_fds[:nfds], c_start, timeout_ms, poll_ready[:nfds]) // daemon_out.odin
@@ -2950,7 +2943,6 @@ daemon_run :: proc(sock_path, state_path: string) -> int {
 
 		if phone_slot >= 0 && poll_ready[phone_slot] != 0 do phone_daemon_tick(&d)
 		if mcpx_slot >= 0 && poll_ready[mcpx_slot] != 0 do mcpx_daemon_tick(&d)
-		if acc_oauth_slot >= 0 && poll_ready[acc_oauth_slot] != 0 do accounts_oauth_daemon_tick(&d)
 
 		// 2. Drain client commands
 		ci := 0

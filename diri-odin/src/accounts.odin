@@ -654,6 +654,44 @@ accounts_claude_slot_plan :: proc(s: ^Accounts_Store, a: ^Account) -> string {
 	return plan
 }
 
+@(private = "file")
+accounts_b64url_decode :: proc(s: string, allocator := context.temp_allocator) -> ([]u8, bool) {
+	out := make([dynamic]u8, 0, len(s) * 3 / 4 + 3, context.temp_allocator)
+	acc: u32 = 0
+	bits: u32 = 0
+	for c in transmute([]u8)s {
+		v: u32
+		switch c {
+		case 'A' ..= 'Z': v = u32(c - 'A')
+		case 'a' ..= 'z': v = u32(c - 'a') + 26
+		case '0' ..= '9': v = u32(c - '0') + 52
+		case '-', '+':    v = 62
+		case '_', '/':    v = 63
+		case '=':         continue
+		case:             return nil, false
+		}
+		acc = acc << 6 | v
+		bits += 6
+		if bits >= 8 {
+			bits -= 8
+			append(&out, u8(acc >> bits))
+		}
+	}
+	return out[:], true
+}
+
+// Claims of a JWT payload, or nil when `token` is not a JWT.
+accounts_jwt_claims :: proc(token: string) -> (json.Object, bool) {
+	parts := strings.split(token, ".", context.temp_allocator)
+	if len(parts) < 2 || len(parts[1]) == 0 do return nil, false
+	raw, ok := accounts_b64url_decode(parts[1], context.temp_allocator)
+	if !ok do return nil, false
+	v, err := json.parse(raw, allocator = context.temp_allocator)
+	if err != .None do return nil, false
+	o, is_o := v.(json.Object)
+	return o, is_o
+}
+
 accounts_codex_plan :: proc(data: []u8) -> string {
 	val, err := json.parse(data, allocator = context.temp_allocator)
 	if err != .None do return ""
@@ -664,7 +702,7 @@ accounts_codex_plan :: proc(data: []u8) -> string {
 	toks, is_t := tv.(json.Object)
 	if !is_t do return ""
 	for key in ([?]string{"id_token", "access_token"}) {
-		o, ok := accounts_oauth_jwt_claims(json_obj_str(toks, key, ""))
+		o, ok := accounts_jwt_claims(json_obj_str(toks, key, ""))
 		if !ok do continue
 		plan := json_obj_str(o, "chatgpt_plan_type", "")
 		if len(plan) == 0 do plan = json_obj_str(o, "plan_type", "")
@@ -755,82 +793,20 @@ accounts_antigravity_plan_from_json :: proc(data: []u8) -> string {
 	return cur
 }
 
-accounts_antigravity_token_parse :: proc(data: []u8) -> (info: Accounts_OAuth_Token, auth_method, id_token_email: string, ok: bool) {
+accounts_antigravity_token_parse :: proc(data: []u8) -> (access_token: string, ok: bool) {
 	val, err := json.parse(data, allocator = context.temp_allocator)
 	if err != .None do return
 	root, is_o := val.(json.Object)
 	if !is_o do return
-	auth_method = strings.clone(json_obj_str(root, "auth_method", "consumer"))
-	id_token_email = strings.clone(json_obj_str(root, "id_token_email", ""))
 	tv, has := root["token"]
 	if !has do return
 	to, is_t := tv.(json.Object)
 	if !is_t do return
 	access := json_obj_str(to, "access_token", "")
-	refresh := json_obj_str(to, "refresh_token", "")
-	if len(access) == 0 && len(refresh) == 0 do return
-	info.access = strings.clone(access)
-	info.refresh = strings.clone(refresh)
-	info.token_type = strings.clone(json_obj_str(to, "token_type", "Bearer"))
-	info.token_type = len(info.token_type) > 0 ? info.token_type : "Bearer"
-	info.expires_in = json_obj_int(to, "expires_in", 3600)
+	if len(access) == 0 do return
+	access_token = strings.clone(access)
 	ok = true
 	return
-}
-
-@(private = "file")
-accounts_antigravity_token_json :: proc(tok: Accounts_OAuth_Token, auth_method, id_token_email: string, now_unix: i64) -> string {
-	expiry, _ := time.time_to_rfc3339(time.unix(now_unix + i64(tok.expires_in), 0), 0, false, context.temp_allocator)
-	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, `{"token":{"access_token":`)
-	json_write_str(&sb, tok.access)
-	strings.write_string(&sb, `,"token_type":`)
-	json_write_str(&sb, len(tok.token_type) > 0 ? tok.token_type : "Bearer")
-	strings.write_string(&sb, `,"refresh_token":`)
-	json_write_str(&sb, tok.refresh)
-	strings.write_string(&sb, `,"expiry":`)
-	json_write_str(&sb, expiry)
-	fmt.sbprintf(&sb, `,"expires_in":%d`, tok.expires_in)
-	strings.write_string(&sb, `},"auth_method":`)
-	json_write_str(&sb, len(auth_method) > 0 ? auth_method : "consumer")
-	strings.write_string(&sb, `,"id_token_email":`)
-	json_write_str(&sb, id_token_email)
-	strings.write_byte(&sb, '}')
-	return strings.to_string(sb)
-}
-
-@(private = "file")
-accounts_antigravity_refresh :: proc(tok: ^Accounts_OAuth_Token) -> bool {
-	if len(tok.refresh) == 0 do return false
-	cfg, ok := accounts_oauth_config(.Antigravity)
-	if !ok do return false
-	fields := []string{
-		"client_id", cfg.client_id,
-		"client_secret", cfg.client_secret,
-		"refresh_token", tok.refresh,
-		"grant_type", "refresh_token",
-	}
-	status, o, parsed := oa_post_fields(cfg, cfg.token_url, fields)
-	if !parsed || status < 200 || status >= 300 do return false
-	access := oa_json_token_value(o, {"access_token", "accessToken"})
-	if len(access) == 0 do return false
-	refresh := oa_json_token_value(o, {"refresh_token", "refreshToken"})
-	tok.access = strings.clone(access)
-	if len(refresh) > 0 {
-		delete(tok.refresh)
-		tok.refresh = strings.clone(refresh)
-	}
-	exp := oa_json_int(o, "expires_in", 3600)
-	if exp <= 0 do exp = 3600
-	tok.expires_in = exp
-	return true
-}
-
-@(private = "file")
-accounts_antigravity_save_token :: proc(s: ^Accounts_Store, a: ^Account, tok: Accounts_OAuth_Token, auth_method, id_email: string, now: i64) {
-	if len(a.store) > 0 || len(tok.access) == 0 do return
-	updated := accounts_antigravity_token_json(tok, auth_method, id_email, now)
-	_ = accounts_gemini_store_slot_token(s, a, transmute([]u8)updated)
 }
 
 @(private = "file")
@@ -838,67 +814,28 @@ accounts_antigravity_plan_probe :: proc(s: ^Accounts_Store, a: ^Account) -> stri
 	when ODIN_TEST do return ""
 	data, ok := accounts_gemini_slot_token(s, a)
 	if !ok do return ""
-	tok, auth_method, id_email, parsed := accounts_antigravity_token_parse(data)
-	if !parsed do return ""
-	defer {
-		delete(tok.access); delete(tok.refresh); delete(tok.token_type)
-		delete(auth_method); delete(id_email)
+	access_token, parsed := accounts_antigravity_token_parse(data)
+	if !parsed || len(access_token) == 0 do return ""
+	defer delete(access_token)
+	headers := []string{
+		"Content-Type: application/json",
+		"Accept: application/json",
+		"User-Agent: antigravity",
+		fmt.tprintf("Authorization: Bearer %s", access_token),
 	}
-	now := diri_now_unix()
-	// Refresh ahead of expiry; a 401 below also forces one refresh and retry.
-	need_refresh := len(tok.access) == 0
-	if !need_refresh {
-		// The file's expiry is checked from the raw JSON (token.expiry).
-		val, err := json.parse(data, allocator = context.temp_allocator)
-		if err == .None {
-			if root, is_o := val.(json.Object); is_o {
-				if tv, has := root["token"]; has {
-					if to, is_t := tv.(json.Object); is_t {
-						exp_s := json_obj_str(to, "expiry", "")
-						if exp_unix, ok_exp := usage_parse_rfc3339_unix(exp_s); ok_exp {
-							if exp_unix <= now + 60 do need_refresh = true
-						}
-					}
-				}
-			}
-		}
-	}
-	if need_refresh {
-		if !accounts_antigravity_refresh(&tok) do return ""
-		accounts_antigravity_save_token(s, a, tok, auth_method, id_email, now)
-	}
-	attempt := 0
-	for {
-		headers := []string{
-			"Content-Type: application/json",
-			"Accept: application/json",
-			"User-Agent: antigravity",
-			fmt.tprintf("Authorization: Bearer %s", tok.access),
-		}
+	for base in ([2]string{"https://daily-cloudcode-pa.googleapis.com", "https://cloudcode-pa.googleapis.com"}) {
+		url := fmt.tprintf("%s/v1internal:loadCodeAssist", base)
+		r := mcpx_http("POST", url, headers[:], "{}", 10)
+		status := r.status
 		plan := ""
-		got_unauth := false
-		for base in ([2]string{"https://daily-cloudcode-pa.googleapis.com", "https://cloudcode-pa.googleapis.com"}) {
-			url := fmt.tprintf("%s/v1internal:loadCodeAssist", base)
-			r := mcpx_http("POST", url, headers[:], "{}", 10)
-			status := r.status
-			if status == 200 && len(r.body) > 0 {
-				if p := accounts_antigravity_plan_from_json(transmute([]u8)r.body); len(p) > 0 do plan = p
-			}
-			mcpx_http_resp_destroy(&r)
-			if len(plan) > 0 do break
-			if status == 401 || status == 403 do got_unauth = true
+		if status == 200 && len(r.body) > 0 {
+			if p := accounts_antigravity_plan_from_json(transmute([]u8)r.body); len(p) > 0 do plan = p
 		}
+		mcpx_http_resp_destroy(&r)
 		if len(plan) > 0 do return plan
-		if got_unauth && attempt == 0 && len(tok.refresh) > 0 {
-			attempt += 1
-			if accounts_antigravity_refresh(&tok) {
-				accounts_antigravity_save_token(s, a, tok, auth_method, id_email, now)
-				continue
-			}
-			return ""
-		}
-		return ""
+		if status == 401 || status == 403 do return ""
 	}
+	return ""
 }
 
 // Muse Code reports subscription plan and account email from the same endpoint the CLI uses to
@@ -1676,7 +1613,6 @@ accounts_daemon_boot :: proc(d: ^Daemon) {
 	if i := strings.last_index_byte(dir, '/'); i > 0 do dir = dir[:i]
 	accounts_load(&g_accounts, dir)
 	if accounts_refresh(&g_accounts) do _ = accounts_save(&g_accounts)
-	accounts_oauth_daemon_init()
 }
 
 accounts_build_event :: proc(s: ^Accounts_Store) -> string {
@@ -1692,17 +1628,6 @@ accounts_daemon_broadcast :: proc(d: ^Daemon) {
 }
 
 @(private = "file")
-acc_send_oauth_event :: proc(client_fd: i32, id, url: string) {
-	sb := strings.builder_make(context.temp_allocator)
-	strings.write_string(&sb, "{\"ev\":\"account_oauth\",\"id\":")
-	json_write_str(&sb, id)
-	strings.write_string(&sb, ",\"url\":")
-	json_write_str(&sb, url)
-	strings.write_byte(&sb, '}')
-	daemon_send_line(client_fd, strings.to_string(sb))
-}
-
-@(private = "file")
 acc_send_signin_event :: proc(client_fd: i32, cmd: string) {
 	sb := strings.builder_make(context.temp_allocator)
 	strings.write_string(&sb, "{\"ev\":\"account_signin\",\"cmd\":")
@@ -1711,18 +1636,10 @@ acc_send_signin_event :: proc(client_fd: i32, cmd: string) {
 	daemon_send_line(client_fd, strings.to_string(sb))
 }
 
-// Starts the browser flow for an account that has no login yet; when it cannot start, falls
-// back to the CLI's own sign-in pointed at that account's slot.
+// CLI-first: starts the provider CLI's own sign-in, pointed at that account's slot.
 @(private = "file")
 accounts_start_signin :: proc(s: ^Accounts_Store, client_fd: i32, a: ^Account) {
 	if a == nil || a.has_login do return
-	if _, has_oauth := accounts_oauth_config(a.provider); has_oauth {
-		url, err := accounts_oauth_begin(s, a)
-		if len(err) == 0 {
-			if len(url) > 0 do acc_send_oauth_event(client_fd, a.id, url)
-			return
-		}
-	}
 	if cmd := accounts_signin_cmd(s, a); len(cmd) > 0 {
 		_ = accounts_save(s)
 		acc_send_signin_event(client_fd, cmd)
@@ -1766,17 +1683,6 @@ accounts_daemon_handle_op :: proc(d: ^Daemon, client_fd: i32, op: string, obj: j
 	case "accounts_add":
 		p, ok := acc_provider_from(json_obj_str(obj, "agent", ""))
 		if !ok do return true
-		// Antigravity signs in with OAuth in the browser, into Diri's own account slot. Only when
-		// that can't start does it fall back to the CLI's own sign-in, also into that slot.
-		if _, has_oauth := accounts_oauth_config(p); has_oauth {
-			id, url, cmd, aok := accounts_oauth_add(s, p)
-			if aok {
-				if len(url) > 0 do acc_send_oauth_event(client_fd, id, url)
-				else if len(cmd) > 0 do acc_send_signin_event(client_fd, cmd)
-			}
-			accounts_daemon_broadcast(d)
-			return true
-		}
 		if _, cmd, aok := accounts_add(s, p); aok do acc_send_signin_event(client_fd, cmd)
 		accounts_daemon_broadcast(d)
 		return true
