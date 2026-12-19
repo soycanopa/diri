@@ -280,13 +280,13 @@
   },
   {
    "name": "diri_tag_agent",
-   "description": "iMessage-style cross-agent @mention: tag another model (e.g. @Claude, @Opus, @Codex, @Astra, @Antigravity, @Neon), spawn an indented child session under the parent thread, relay the prompt, post the reply back inline in the parent thread, and optionally wait for its response.",
+   "description": "iMessage-style cross-agent @mention: tag another model or agent (e.g. @Claude, @Opus, @Codex, @Astra, @Antigravity, @Neon, @opencode or opencode/<provider>/<model> such as opencode/opencode-go/deepseek-v4.1-flash), spawn an indented child session under the parent thread, relay the prompt, post the reply back inline in the parent thread, and optionally wait for its response.",
    "inputSchema": {
     "type": "object",
     "properties": {
      "agent": {
       "type": "string",
-      "description": "Target agent or model handle (e.g. @Codex, @Astra, @Neon, @Opus, @Claude)."
+      "description": "Target agent or model handle (e.g. @Codex, @Astra, @Neon, @Opus, @Claude, @opencode or opencode/<provider>/<model> such as opencode/opencode-go/deepseek-v4.1-flash)."
      },
      "prompt": {
       "type": "string",
