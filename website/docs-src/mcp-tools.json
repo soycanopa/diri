@@ -280,7 +280,7 @@
   },
   {
    "name": "diri_tag_agent",
-   "description": "iMessage-style cross-agent @mention: tag another model or agent (e.g. @Claude, @Opus, @Codex, @Astra, @Antigravity, @Neon, @opencode or opencode/<provider>/<model> such as opencode/opencode-go/deepseek-v4.1-flash), spawn an indented child session under the parent thread, relay the prompt, post the reply back inline in the parent thread, and optionally wait for its response.",
+   "description": "iMessage-style cross-agent @mention: tag another model or agent (e.g. @Claude, @Opus, @Codex, @Astra, @Antigravity, @Neon, @opencode or opencode/<provider>/<model> such as opencode/opencode-go/deepseek-v4.1-flash), spawn an indented child session under the parent thread, relay the prompt, post the reply back inline in the parent thread, and optionally wait for its response. Set worktree to true for an isolated git worktree; it applies when the child session is first created.",
    "inputSchema": {
     "type": "object",
     "properties": {
@@ -317,6 +317,18 @@
      "timeout_s": {
       "type": "number",
       "description": "Timeout in seconds when wait is true (default 180)."
+     },
+     "worktree": {
+      "type": "boolean",
+      "description": "Create an isolated git worktree for the child session. Applies when the child session is first created."
+     },
+     "branch": {
+      "type": "string",
+      "description": "Branch to create in the new worktree (requires worktree)."
+     },
+     "base": {
+      "type": "string",
+      "description": "Base ref to branch from when creating the worktree (default HEAD)."
      }
     },
     "required": [

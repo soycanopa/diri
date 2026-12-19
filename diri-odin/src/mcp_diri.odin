@@ -1187,6 +1187,9 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 	}
 	should_wait := json_obj_bool(args, "wait", false)
 	timeout_s := json_obj_f32(args, "timeout_s", 180.0)
+	worktree := json_obj_bool(args, "worktree", false)
+	branch := strings.trim_space(json_obj_str(args, "branch", ""))
+	base := strings.trim_space(json_obj_str(args, "base", ""))
 	req_effort_raw := strings.trim_space(json_obj_str(args, "effort", ""))
 	req_effort_lvl, ok_eff := effort_parse_or_default(req_effort_raw)
 	if len(req_effort_raw) > 0 && !ok_eff {
@@ -1203,6 +1206,8 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 	sender_model := ""
 	sender_handle := "@User"
 	gidx := 0
+	parent_host := ""
+	has_existing_child := false
 	snap: Mcp_State_Snapshot
 	defer mcp_state_snapshot_destroy(&snap)
 	if has_snap, _ := mcp_daemon_fetch_state(srv.sock_path, &snap); has_snap {
@@ -1212,13 +1217,34 @@ mcp_tool_tag_agent :: proc(srv: ^Mcp_Server, args: json.Object, allocator: mem.A
 				gidx = pth.group_idx
 				if len(cwd) == 0 do cwd = pth.cwd
 				sender_model = pth.model_id
+				parent_host = pth.host
 				if len(sender_model) > 0 {
 					sender_handle = mention_canonical_handle(model_spec_by_id(sender_model), context.temp_allocator)
+				}
+			}
+			for et in snap.state.threads {
+				if et.parent_id == parent_sid && et.model_id == target_spec.id {
+					has_existing_child = true
+					break
 				}
 			}
 		}
 		if len(cwd) == 0 && gidx >= 0 && gidx < len(snap.state.groups) {
 			cwd = snap.state.groups[gidx].path
+		}
+	}
+
+	if worktree {
+		if len(parent_host) > 0 && parent_host != "local" do return strings.clone("worktree isn't available for a session on a host yet. Leave it out, or open the session on this Mac.", allocator), true
+		if !has_existing_child {
+			if len(cwd) == 0 do return strings.clone("worktree needs a folder: pass cwd or project.", allocator), true
+			if g_mcp_worktree_seq == 0 do g_mcp_worktree_seq = int(os.get_pid() & 0xFFF) * 1000
+			g_mcp_worktree_seq += 1
+			path, made := checkout_create_worktree_direct(cwd, len(base) > 0 ? base : "HEAD", g_mcp_worktree_seq, context.temp_allocator, branch)
+			if !made {
+				return fmt.aprintf("Couldn't make a worktree of %s from %s%s. Check that it is a git repository, the base exists and the branch name is free.", cwd, len(base) > 0 ? base : "HEAD", len(branch) > 0 ? fmt.tprintf(" on branch %s", branch) : "", allocator = allocator), true
+			}
+			cwd = path
 		}
 	}
 
@@ -2367,7 +2393,7 @@ mcp_build_tools_list_json :: proc(allocator := context.allocator) -> string {
 		`{"name":"diri_close_session","description":"Stop and close a session. Not the calling one.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"force":{"type":"boolean"}},"required":["session_id"]}},` +
 		`{"name":"diri_split_pane","description":"Show an existing or new session in a split pane.","inputSchema":{"type":"object","properties":{"direction":{"type":"string","enum":["left","right","bottom"]},"session_id":{"type":"string"},"target_session_id":{"type":"string"},"kind":{"type":"string","enum":["chat","claude","codex","antigravity","agy","pi","opencode","cursor","amp","terminal","shell"]},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"cwd":{"type":"string"},"prompt":{"type":"string"}},"required":["direction"]}},` +
 		`{"name":"diri_send_message","description":"Send a prompt to an existing session.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"prompt":{"type":"string"},"model_id":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"post_to_parent":{"type":"boolean"},"reply_to_preview":{"type":"string"}},"required":["session_id","prompt"]}},` +
-		`{"name":"diri_tag_agent","description":"Ask another model or agent: @Fast, @Claude, @Opus, @Haiku, @Codex, @Antigravity, @Neon, @opencode (OpenCode default model) or opencode/<provider>/<model> such as opencode/opencode-go/deepseek-v4.1-flash. Opens a child session and posts its reply in the parent chat.","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"}},"required":["agent","prompt"]}},` +
+		`{"name":"diri_tag_agent","description":"Ask another model or agent: @Fast, @Claude, @Opus, @Haiku, @Codex, @Antigravity, @Neon, @opencode (OpenCode default model) or opencode/<provider>/<model> such as opencode/opencode-go/deepseek-v4.1-flash. Opens a child session and posts its reply in the parent chat. Set worktree: true for an isolated git worktree (applies when the child session is first created).","inputSchema":{"type":"object","properties":{"agent":{"type":"string"},"prompt":{"type":"string"},"effort":{"type":"string"},"extra_args":{},"parent_session_id":{"type":"string"},"cwd":{"type":"string"},"split":{"type":"string","enum":["none","left","right","bottom"]},"wait":{"type":"boolean"},"timeout_s":{"type":"number"},"worktree":{"type":"boolean"},"branch":{"type":"string"},"base":{"type":"string"}},"required":["agent","prompt"]}},` +
 		`{"name":"diri_read_session","description":"Read a session's latest messages, status and final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"last_n":{"type":"integer","description":"Messages to return (default 10)."},"include_steps":{"type":"boolean","description":"Include tool steps."},"max_chars":{"type":"integer","description":"Default 16000."}},"required":["session_id"]}},` +
 		`{"name":"diri_wait_for_session","description":"Wait until a session finishes its turn, then return its final reply.","inputSchema":{"type":"object","properties":{"session_id":{"type":"string"},"timeout_s":{"type":"number","description":"Default 300."},"poll_ms":{"type":"integer","description":"Default 120."}},"required":["session_id"]}},` +
 		`{"name":"diri_whoami","description":"The calling session (ID, parent, children) and what the split panes beside it show. Call when the user says 'this' or 'here'.","inputSchema":{"type":"object","properties":{}}},` +
@@ -2690,6 +2716,14 @@ test_mcp_tools_list_schemas_valid :: proc(t: ^testing.T) {
 				_, in_props := props[rkey]
 				testing.expect(t, in_props, "required schema property must exist in properties")
 			}
+		}
+		if name == "diri_tag_agent" {
+			_, has_worktree := props["worktree"]
+			testing.expect(t, has_worktree, "diri_tag_agent must expose worktree")
+			_, has_branch := props["branch"]
+			testing.expect(t, has_branch, "diri_tag_agent must expose branch")
+			_, has_base := props["base"]
+			testing.expect(t, has_base, "diri_tag_agent must expose base")
 		}
 	}
 
