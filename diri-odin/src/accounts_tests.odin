@@ -441,5 +441,4 @@ test_accounts_row_labels_and_status_text :: proc(t: ^testing.T) {
 	a.limited_until = 0
 	a.has_login = false
 	testing.expect_value(t, accounts_row_status(.EN, &s, &a, false, now), "Not signed in")
-	testing.expect_value(t, accounts_row_status(.EN, &s, &a, false, now, "muse-1", "ABCD-EFGH"), "Waiting for sign-in… · code ABCD-EFGH")
 }

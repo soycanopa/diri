@@ -215,14 +215,8 @@ acc_live_windows :: proc(p: Account_Provider, now: i64) -> string {
 }
 
 // What the row says under the name: in use (and its windows), limited until, host assignment, or not signed in.
-accounts_row_status :: proc(loc: Locale, s: ^Accounts_Store, a: ^Account, active: bool, now: i64, pending_id := "", pending_code := "") -> string {
-	if !a.has_login {
-		if len(pending_id) > 0 && pending_id == a.id {
-			if len(pending_code) > 0 do return fmt.tprintf(atr(loc, .Signing_In_Code), pending_code)
-			return atr(loc, .Signing_In)
-		}
-		return atr(loc, .Not_Signed_In)
-	}
+accounts_row_status :: proc(loc: Locale, s: ^Accounts_Store, a: ^Account, active: bool, now: i64) -> string {
+	if !a.has_login do return atr(loc, .Not_Signed_In)
 	parts := make([dynamic]string, 0, 3, context.temp_allocator)
 	if a.limited_until > now {
 		buf := make([]u8, 32, context.temp_allocator)
@@ -285,11 +279,6 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	pw := max(260.0, pane_r.w - 56)
 	now := diri_now_unix()
 	accounts_page_refresh(app)
-	if len(g_accounts_view.pending_oauth_url) > 0 {
-		u := strings.clone(g_accounts_view.pending_oauth_url, context.temp_allocator)
-		replace_str(&g_accounts_view.pending_oauth_url, "")
-		diri_os_open_url(strings.clone_to_cstring(u, context.temp_allocator))
-	}
 	if len(g_accounts_view.pending_signin) > 0 do accounts_open_signin(app)
 	agent_ready: [4]bool
 	for &a in s.accounts do if a.has_login {
@@ -317,10 +306,6 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 	}
 
 	y := pane_r.y + 62
-	if len(g_accounts_view.oauth_error) > 0 {
-		draw_text_ellipsized(dl, g_accounts_view.oauth_error, px, Rect{px, y, pw, 20}, pw, 12.5, th.text, .Regular)
-		y += 26
-	}
 	g_accp.rotate_r = {}
 	if accounts_count(s, .Claude) >= 2 || accounts_count(s, .Codex) >= 2 || accounts_count(s, .Antigravity) >= 2 || accounts_count(s, .Grok) >= 2 || accounts_count(s, .OpenCode) >= 2 || accounts_count(s, .Muse) >= 2 || accounts_count(s, .MiniMax) >= 2 {
 		rt := atr(loc, .Rotate)
@@ -361,7 +346,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			g_accp.count += 1
 			g_accp.id_len[i] = copy(g_accp.ids[i][:], a.id)
 			active := s.active[p] == a.id
-			status := accounts_row_status(loc, s, &a, active, now, g_accounts_view.pending_oauth_id, g_accounts_view.pending_oauth_code)
+			status := accounts_row_status(loc, s, &a, active, now)
 			row_h: f32 = 50
 			rr := Rect{px, y, pw, row_h}
 			hov := is_top && rect_contains(rr, mx, my)
@@ -423,8 +408,7 @@ accounts_settings_draw :: proc(dl: ^Draw_List, app: ^App_State, pane_r: Rect, th
 			g_accp.remove_r[i] = {}
 			g_accp.signin_r[i] = {}
 			bx := rr.x + rr.w - 8
-			pending_this := len(g_accounts_view.pending_oauth_id) > 0 && g_accounts_view.pending_oauth_id == a.id
-			if !a.has_login && !pending_this {
+			if !a.has_login {
 				sl := atr(loc, .Sign_In_Again)
 				sw := measure_text(sl, 12.0, .Regular) + 20
 				sr := Rect{bx - sw, rr.y + 13, sw, 24}

@@ -506,7 +506,7 @@ daemon_client_apply_line :: proc(c: ^Daemon_Client, line: string) -> bool {
 			c.dirty_version += 1
 			return true
 		}
-	case "accounts", "account_signin", "account_oauth", "account_oauth_device", "account_oauth_done": // accounts.odin
+	case "accounts", "account_signin": // accounts.odin
 		if accounts_client_apply(obj) {
 			c.dirty_version += 1
 			return true

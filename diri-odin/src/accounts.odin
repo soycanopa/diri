@@ -1719,11 +1719,6 @@ Accounts_View :: struct {
 	store:               Accounts_Store,
 	version:             u64,
 	pending_signin:      string, // a fallback sign-in command to open in a terminal tab
-	pending_oauth_url:   string, // an OAuth page to open in the browser
-	pending_oauth_id:    string,
-	pending_oauth_code:  string,
-	pending_oauth_prov:  string,
-	oauth_error:         string,
 }
 
 g_accounts_view: Accounts_View
@@ -1745,27 +1740,6 @@ accounts_client_apply :: proc(obj: json.Object) -> bool {
 		}
 	case "account_signin":
 		replace_str(&g_accounts_view.pending_signin, json_obj_str(obj, "cmd", ""))
-		return true
-	case "account_oauth":
-		replace_str(&g_accounts_view.pending_oauth_url, json_obj_str(obj, "url", ""))
-		replace_str(&g_accounts_view.pending_oauth_id, json_obj_str(obj, "id", ""))
-		replace_str(&g_accounts_view.pending_oauth_code, "")
-		replace_str(&g_accounts_view.pending_oauth_prov, "")
-		replace_str(&g_accounts_view.oauth_error, "")
-		return true
-	case "account_oauth_device":
-		replace_str(&g_accounts_view.pending_oauth_url, json_obj_str(obj, "url", ""))
-		replace_str(&g_accounts_view.pending_oauth_id, json_obj_str(obj, "id", ""))
-		replace_str(&g_accounts_view.pending_oauth_code, json_obj_str(obj, "code", ""))
-		replace_str(&g_accounts_view.pending_oauth_prov, json_obj_str(obj, "provider", ""))
-		replace_str(&g_accounts_view.oauth_error, "")
-		return true
-	case "account_oauth_done":
-		replace_str(&g_accounts_view.pending_oauth_url, "")
-		replace_str(&g_accounts_view.pending_oauth_id, "")
-		replace_str(&g_accounts_view.pending_oauth_code, "")
-		replace_str(&g_accounts_view.pending_oauth_prov, "")
-		replace_str(&g_accounts_view.oauth_error, json_obj_bool(obj, "ok", false) ? "" : json_obj_str(obj, "error", ""))
 		return true
 	}
 	return false
